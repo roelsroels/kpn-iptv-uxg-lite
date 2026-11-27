@@ -1,0 +1,21 @@
+[Unit]
+Description=KPN multicast IPTV (UXG-Lite, WAN VLAN 4 to LAN VLAN 100)
+After=network-online.target udm-iptv.service
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+RuntimeDirectory=kpn-iptv
+RuntimeDirectoryMode=0700
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/local/sbin/kpn-iptv run
+ExecStopPost=/usr/local/sbin/kpn-iptv cleanup
+KillMode=control-group
+TimeoutStopSec=15s
+Restart=on-failure
+RestartSec=10s
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,115 @@
+#!/bin/sh
+set -eu
+script=$(cd "$(dirname "$0")" && pwd)/kpn-iptv
+tmp=$(mktemp -d)
+trap 'rm -r "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+export RUNTIME_DIRECTORY=$tmp/run MOCK=$tmp
+mkdir "$RUNTIME_DIRECTORY" "$tmp/bin"
+
+cat > "$tmp/bin/mock" <<'MOCK_TOOL'
+#!/bin/sh
+set -eu
+tool=${0##*/}
+printf '%s %s\n' "$tool" "$*" >> "$MOCK/log"
+case "$tool:$*" in
+    'systemctl:is-active --quiet udm-iptv.service') test -f "$MOCK/old-active" ;;
+    pgrep:*) exit 1 ;;
+    'ip:-d -o link show dev iptv')
+        test -f "$MOCK/link" || exit 1
+        if test -f "$MOCK/owned"; then
+            printf '%s\n' '7: iptv@eth1: <UP> mtu 1500 \    alias kpn-iptv:managed \    vlan protocol 802.1Q id 4'
+        else
+            printf '%s\n' '7: iptv@eth1: <UP> mtu 1500'
+        fi ;;
+    'ip:link show dev iptv') test -f "$MOCK/link" ;;
+    'ip:link add link eth1 name iptv type vlan id 4') touch "$MOCK/link" ;;
+    'ip:link set dev iptv alias kpn-iptv:managed') touch "$MOCK/owned" ;;
+    'ip:link delete dev iptv') rm -f "$MOCK/link" "$MOCK/owned" ;;
+    'ip:-4 -o addr show dev br100 scope global') printf '%s\n' '1: br100 inet 192.0.2.1/24' ;;
+    'ip:-4 route add '*) test ! -f "$MOCK/route-fails" ;;
+    ip:*) : ;;
+    'iptables:-w 5 -t nat -C '*) test -f "$MOCK/nat" ;;
+    'iptables:-w 5 -t nat -A '*) touch "$MOCK/nat" ;;
+    'iptables:-w 5 -t nat -D '*) rm -f "$MOCK/nat" ;;
+    udhcpc:*)
+        while [ "$1" != -s ]; do shift; done
+        interface=iptv ip=10.252.0.9 mask=16 staticroutes='10.0.0.0/8 10.252.0.1' \
+            sh "$2" bound
+        exec sleep 4 ;;
+    improxy:*) cp "$2" "$MOCK/proxy-config" ;;
+    *) exit 1 ;;
+esac
+MOCK_TOOL
+chmod u+x "$tmp/bin/mock"
+for tool in ip iptables systemctl pgrep udhcpc improxy; do ln -s mock "$tmp/bin/$tool"; done
+export PATH="$tmp/bin:$PATH"
+
+log_has() { grep -qF -- "$1" "$tmp/log"; }
+not_logged() { if log_has "$1"; then printf 'Unexpected: %s\n' "$1" >&2; exit 1; fi; }
+reject() { if "$@"; then printf 'Expected failure: %s\n' "$*" >&2; exit 1; fi; }
+
+# Original service and existing interface are protected by separate checks.
+touch "$tmp/old-active"
+reject sh "$script" run
+not_logged 'ip link add'
+rm "$tmp/old-active"
+touch "$tmp/link"
+: > "$tmp/log"
+reject sh "$script" run
+sh "$script" cleanup
+not_logged 'ip link delete'
+test -f "$tmp/link"
+rm "$tmp/link"
+
+# Full startup to the proxy command; the mock proxy intentionally exits.
+: > "$tmp/log"
+reject sh "$script" run
+log_has 'ip link add link eth1 name iptv type vlan id 4'
+log_has '-O staticroutes -V IPTV_RG'
+log_has '-o iptv -m comment --comment kpn-iptv:managed -j MASQUERADE'
+grep -qx 'igmp enable version 3' "$tmp/proxy-config"
+grep -qx 'quickleave enable' "$tmp/proxy-config"
+grep -qx 'downstream br100' "$tmp/proxy-config"
+grep -qx 'upstream iptv' "$tmp/proxy-config"
+
+# Ignore offered default routes and DNS; install classless routes only.
+export interface=iptv ip=10.252.0.9 mask=16
+export router=10.252.0.1 dns=192.0.2.53
+export staticroutes='0.0.0.0/0 10.252.0.1 213.75.0.0/16 10.252.0.1'
+: > "$tmp/log"
+sh "$script" renew
+log_has 'route flush dev iptv proto 242'
+log_has 'route add 213.75.0.0/16 via 10.252.0.1 dev iptv proto 242'
+not_logged 'route add 0.0.0.0/0'
+not_logged 'addr flush'
+: > "$tmp/log"
+sh "$script" renew
+not_logged 'route add'
+not_logged 'route flush'
+
+# Reject commands presented as routes and reject events on another interface.
+: > "$tmp/log"
+reject env staticroutes='not-a-network 10.252.0.1' sh "$script" renew
+reject env interface=eth1 sh "$script" deconfig
+not_logged 'route flush'
+not_logged 'addr flush'
+test -s "$RUNTIME_DIRECTORY/lease"
+
+# /32 leases can reach an off-subnet gateway. Failed route changes invalidate
+# the ready marker instead of advertising a partially installed lease.
+: > "$tmp/log"
+mask=32 sh "$script" renew
+log_has 'addr add 10.252.0.9/32 broadcast + dev iptv'
+log_has 'metric 425 onlink'
+touch "$tmp/route-fails"
+reject env staticroutes='195.121.0.0/16 10.252.0.1' sh "$script" renew
+test ! -e "$RUNTIME_DIRECTORY/lease"
+rm "$tmp/route-fails"
+
+sh "$script" deconfig
+sh "$script" cleanup
+test ! -e "$tmp/link"
+test ! -e "$tmp/nat"
+log_has 'ip link delete dev iptv'
+printf '%s\n' 'KPN IPTV mock tests passed'
