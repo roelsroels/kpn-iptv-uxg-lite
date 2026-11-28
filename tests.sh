@@ -1,14 +1,25 @@
 #!/bin/sh
 set -eu
-script=$(cd "$(dirname "$0")" && pwd)/kpn-iptv
+SOURCE_DIR=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -r "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 export RUNTIME_DIRECTORY=$tmp/run MOCK=$tmp
-export SOURCE_DIR=$(dirname "$script")
+export SOURCE_DIR
 export REAL_INSTALL=$(command -v install)
-installer=$SOURCE_DIR/install.sh
-mkdir "$RUNTIME_DIRECTORY" "$tmp/bin"
+router=$tmp/router
+installer=$router/install.sh
+script=$tmp/kpn-iptv
+export MOCK_SCRIPT=$script
+mkdir -p "$RUNTIME_DIRECTORY" "$tmp/bin" "$router/bin" "$router/systemd" "$router/persistent"
+sed "s|^config_path=.*|config_path=$tmp/local.conf|" "$SOURCE_DIR/kpn-iptv" > "$script"
+cp "$SOURCE_DIR/kpn-iptv.conf" "$tmp/local.conf"
+sed -e "s|^script_path=.*|script_path=$router/bin/kpn-iptv|" \
+    -e "s|^config_path=.*|config_path=$router/kpn-iptv.conf|" \
+    -e "s|^unit_path=.*|unit_path=$router/systemd/kpn-iptv.service|" \
+    -e "s|^recovery_unit=.*|recovery_unit=$router/systemd/kpn-iptv-recover.service|" \
+    -e "s|^lease_path=.*|lease_path=$router/lease|" \
+    -e "s|^persistent=.*|persistent=$router/persistent|" "$SOURCE_DIR/install.sh" > "$installer"
 
 cat > "$tmp/bin/mock" <<'MOCK_TOOL'
 #!/bin/sh
@@ -27,10 +38,10 @@ case "$tool:$*" in
         done
         case "${1:-}" in
             https://github.com/roelsroels/kpn-iptv-uxg-lite/releases/latest)
-                [ "${MOCK_RELEASE:-v0.3.3}" != offline ] || exit 28
-                printf '%s' "${MOCK_REDIRECT:-https://github.com/roelsroels/kpn-iptv-uxg-lite/releases/tag/${MOCK_RELEASE:-v0.3.3}}"
+                [ "${MOCK_RELEASE:-v0.3.4}" != offline ] || exit 28
+                printf '%s' "${MOCK_REDIRECT:-https://github.com/roelsroels/kpn-iptv-uxg-lite/releases/tag/${MOCK_RELEASE:-v0.3.4}}"
                 exit 0 ;;
-            https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.3/kpn-iptv|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.3/kpn-iptv.service|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.3/install.sh|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.3/kpn-iptv-recover.service|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.10/install.sh) ;;
+            https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.4/*|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.10/install.sh) ;;
             *) exit 1 ;;
         esac
         payload=${1##*/}
@@ -40,7 +51,7 @@ case "$tool:$*" in
             exit 0
         fi
         if [ "$payload" = kpn-iptv.service ] && [ -f "$MOCK/download-fails" ]; then exit 22; fi
-        cp "$SOURCE_DIR/$payload" "$dest" ;;
+        if [ "$payload" = kpn-iptv ]; then cp "$MOCK_SCRIPT" "$dest"; else cp "$SOURCE_DIR/$payload" "$dest"; fi ;;
     'systemctl:list-units '*' kpn-iptv.service')
         if [ -f "$MOCK/service-running" ]; then printf '%s\n' 'kpn-iptv.service loaded active running'; fi ;;
     'systemctl:is-enabled --quiet kpn-iptv.service') test -f "$MOCK/service-enabled" ;;
@@ -71,9 +82,7 @@ case "$tool:$*" in
     install:*)
         for target do :; done
         case "$target" in
-            "$MOCK"/router/*) exec "$REAL_INSTALL" "$@" ;;
-            /usr/local/sbin/kpn-iptv) test "$2" = 0755 && cmp -s "$3" "$SOURCE_DIR/kpn-iptv" ;;
-            /etc/systemd/system/kpn-iptv.service) test "$2" = 0644 && cmp -s "$3" "$SOURCE_DIR/kpn-iptv.service" ;;
+            "$MOCK"/router/*|"$MOCK"/run/*) exec "$REAL_INSTALL" "$@" ;;
             *) exit 1 ;;
         esac ;;
     'pgrep:-x improxy'|'pgrep:-x igmpproxy') test -f "$MOCK/$2-running" ;;
@@ -89,7 +98,7 @@ case "$tool:$*" in
     'ip:link set dev iptv alias kpn-iptv:managed') touch "$MOCK/owned" ;;
     'ip:link delete dev iptv') rm -f "$MOCK/link" "$MOCK/owned" ;;
     'ip:-4 -o addr show dev br100 scope global') printf '%s\n' '1: br100 inet 192.0.2.1/24' ;;
-    'ip:-4 -o addr show dev iptv scope global') printf '%s\n' '7: iptv inet 10.252.0.9/16' ;;
+    'ip:-4 -o addr show scope global') printf '%s\n' '7: iptv inet 10.252.0.9/16' ;;
     'ip:-4 route add '*) test ! -f "$MOCK/route-fails" ;;
     ip:*) : ;;
     'iptables:-w 5 -t nat -C '*) test -f "$MOCK/nat" ;;
@@ -108,7 +117,7 @@ case "$tool:$*" in
 esac
 MOCK_TOOL
 chmod u+x "$tmp/bin/mock"
-for tool in ip iptables systemctl pgrep udhcpc improxy busybox curl id uname install findmnt stat journalctl; do ln -s mock "$tmp/bin/$tool"; done
+for tool in ip iptables systemctl pgrep udhcpc improxy busybox curl id uname install findmnt stat journalctl flock; do ln -s mock "$tmp/bin/$tool"; done
 export PATH="$tmp/bin:$PATH"
 
 log_has() { grep -qF -- "$1" "$tmp/log"; }
@@ -118,14 +127,14 @@ reject() { if "$@"; then printf 'Expected failure: %s\n' "$*" >&2; exit 1; fi; }
 # Non-interactive help is offline; an explicit tag bypasses update discovery.
 : > "$tmp/log"
 sh "$script" > "$tmp/cli-help"
-grep -qxF 'KPN IPTV v0.3.3 | https://github.com/roelsroels/kpn-iptv-uxg-lite' "$tmp/cli-help"
+grep -qxF 'KPN IPTV v0.3.4 | https://github.com/roelsroels/kpn-iptv-uxg-lite' "$tmp/cli-help"
 grep -qF 'kpn-iptv status' "$tmp/cli-help"
 test ! -s "$tmp/log"
 reject sh "$script" upgrade main
 reject sh "$script" upgrade '../v0.3.3'
 not_logged 'curl '
-sh "$script" upgrade v0.3.3 | grep -qxF 'Pinned upgrade dispatched'
-log_has '/v0.3.3/install.sh'
+sh "$script" upgrade v0.3.4 | grep -qxF 'Pinned upgrade dispatched'
+log_has '/v0.3.4/install.sh'
 not_logged '/releases/latest'
 
 # Discovery skips equal and older tags, and fails closed on a bad redirect.
@@ -145,13 +154,14 @@ sed -e "s|^update_cache=.*|update_cache=$tmp/update-cache|" \
     -e '/^case \${1:-help} in/,$d' "$script" > "$tmp/update-functions"
 (
     . "$tmp/update-functions"
+    load_config "$tmp/local.conf"
     : > "$tmp/log"
     [ "$(MOCK_RELEASE=v0.3.10 cached_release)" = v0.3.10 ]
     [ "$(MOCK_RELEASE=v1.0.0 cached_release)" = v0.3.10 ]
     [ "$(grep -cF '/releases/latest' "$tmp/log")" -eq 1 ]
     printf '%s\n' '1 v0.3.10' > "$update_cache/latest"
-    reject env MOCK_RELEASE=offline sh -c '. "$1"; cached_release' -- "$tmp/update-functions"
-    reject env MOCK_RELEASE=v1.0.0 sh -c '. "$1"; cached_release' -- "$tmp/update-functions"
+    reject env MOCK_RELEASE=offline sh -c '. "$1"; load_config "$2"; cached_release' -- "$tmp/update-functions" "$tmp/local.conf"
+    reject env MOCK_RELEASE=v1.0.0 sh -c '. "$1"; load_config "$2"; cached_release' -- "$tmp/update-functions" "$tmp/local.conf"
     [ "$(grep -cF '/releases/latest' "$tmp/log")" -eq 2 ]
 )
 
@@ -169,6 +179,15 @@ done
 mv "$tmp/bin/improxy.saved" "$tmp/bin/improxy"
 sh "$script" check
 test ! -s "$tmp/log"
+sed 's/^WAN_VLAN=.*/WAN_VLAN=4095/' "$tmp/local.conf" > "$tmp/invalid.conf"
+reject sh "$script" check "$tmp/invalid.conf"
+cp "$tmp/local.conf" "$tmp/invalid.conf"
+printf '%s\n' 'WAN_INTERFACE=eth0' >> "$tmp/invalid.conf"
+reject sh "$script" check "$tmp/invalid.conf"
+sed 's/^QUICKLEAVE=.*//' "$tmp/local.conf" > "$tmp/invalid.conf"
+printf 'QUICKLEAVE=$(touch "%s")\n' "$tmp/executed" >> "$tmp/invalid.conf"
+reject sh "$script" check "$tmp/invalid.conf"
+test ! -e "$tmp/executed"
 
 # Simulate the gateway's BusyBox-only DHCP without relying on workstation tools.
 mv "$tmp/bin/udhcpc" "$tmp/bin/udhcpc.saved"
@@ -199,6 +218,7 @@ not_logged 'install -m'
 not_logged 'systemctl daemon-reload'
 rm "$tmp/service-running"
 sh "$installer"
+cmp "$SOURCE_DIR/kpn-iptv.conf" "$router/kpn-iptv.conf"
 log_has 'install -m 0755'
 log_has 'install -m 0644'
 log_has 'systemctl daemon-reload'
@@ -212,13 +232,13 @@ for proxy in improxy igmpproxy; do
     not_logged 'ip link add'
     rm "$tmp/$proxy-running"
 done
-touch "$tmp/link"
+touch "$tmp/link" "$tmp/owned"
 : > "$tmp/log"
 reject sh "$script" run
 sh "$script" cleanup
 not_logged 'ip link delete'
 test -f "$tmp/link"
-rm "$tmp/link"
+rm "$tmp/link" "$tmp/owned"
 
 # Full startup to the proxy command; the mock proxy intentionally exits.
 : > "$tmp/log"
@@ -233,10 +253,11 @@ grep -qx 'upstream iptv' "$tmp/proxy-config"
 
 # Ignore offered default routes and DNS; install classless routes only.
 export interface=iptv ip=10.252.0.9 mask=16
-export router=10.252.0.1 dns=192.0.2.53
 export staticroutes='0.0.0.0/0 10.252.0.1 213.75.0.0/16 10.252.0.1'
+sed -e 's/^IPTV_INTERFACE=.*/IPTV_INTERFACE=iptv-new/' \
+    -e 's/^ROUTE_PROTOCOL=.*/ROUTE_PROTOCOL=243/' "$SOURCE_DIR/kpn-iptv.conf" > "$tmp/local.conf"
 : > "$tmp/log"
-sh "$script" renew
+router=10.252.0.1 dns=192.0.2.53 sh "$script" renew
 log_has 'route flush dev iptv proto 242'
 log_has 'route add 213.75.0.0/16 via 10.252.0.1 dev iptv proto 242'
 not_logged 'route add 0.0.0.0/0'
@@ -270,16 +291,10 @@ sh "$script" cleanup
 test ! -e "$tmp/link"
 test ! -e "$tmp/nat"
 log_has 'ip link delete dev iptv'
+cp "$SOURCE_DIR/kpn-iptv.conf" "$tmp/local.conf"
 printf '%s\n' 'KPN IPTV mock tests passed'
 
 # Run the recovery path against a temporary, simulated router filesystem.
-router=$tmp/router
-mkdir -p "$router/bin" "$router/systemd" "$router/persistent"
-sed -e "s|^script_path=.*|script_path=$router/bin/kpn-iptv|" \
-    -e "s|^unit_path=.*|unit_path=$router/systemd/kpn-iptv.service|" \
-    -e "s|^recovery_unit=.*|recovery_unit=$router/systemd/kpn-iptv-recover.service|" \
-    -e "s|^lease_path=.*|lease_path=$router/lease|" \
-    -e "s|^persistent=.*|persistent=$router/persistent|" "$installer" > "$router/install.sh"
 cache=$router/persistent/kpn-iptv
 grep -qx 'RequiresMountsFor=/persistent/kpn-iptv' "$SOURCE_DIR/kpn-iptv-recover.service"
 grep -qx 'ExecStart=/bin/sh /persistent/kpn-iptv/install.sh --recover' "$SOURCE_DIR/kpn-iptv-recover.service"
@@ -289,7 +304,7 @@ cp "$SOURCE_DIR/kpn-iptv.service" "$router/systemd/kpn-iptv.service"
 
 : > "$tmp/log"
 sh "$router/install.sh" --help > "$tmp/help-output"
-grep -qxF 'KPN IPTV v0.3.3 | https://github.com/roelsroels/kpn-iptv-uxg-lite' "$tmp/help-output"
+grep -qxF 'KPN IPTV v0.3.4 | https://github.com/roelsroels/kpn-iptv-uxg-lite' "$tmp/help-output"
 grep -qF 'AFTER A FIRMWARE UPGRADE' "$tmp/help-output"
 test ! -s "$tmp/log"
 sh "$router/install.sh" --status | grep -qF 'Current boot logs'
@@ -300,7 +315,7 @@ not_logged 'systemctl enable'
 touch "$tmp/service-enabled"
 reject sh "$router/install.sh" --enable-recovery
 test ! -e "$cache"
-touch "$tmp/service-running"
+systemctl start kpn-iptv.service
 touch "$tmp/missing-mount"
 reject sh "$router/install.sh" --enable-recovery
 test ! -e "$cache"
@@ -312,6 +327,7 @@ rm "$tmp/readonly-mount"
 : > "$tmp/log"
 sh "$router/install.sh" --enable-recovery
 test -s "$cache/SHA256SUMS"
+cmp "$router/kpn-iptv.conf" "$cache/kpn-iptv.conf"
 test -x "$cache/install.sh"
 test ! -x "$cache/kpn-iptv"
 test -s "$router/systemd/kpn-iptv-recover.service"
@@ -327,15 +343,27 @@ not_logged 'install -m'
 not_logged 'systemctl daemon-reload'
 not_logged 'systemctl --no-block start'
 
+# Refresh only the recovery copy after a tested local config edit.
+sed 's/^QUICKLEAVE=.*/QUICKLEAVE=disable/' "$SOURCE_DIR/kpn-iptv.conf" > "$router/kpn-iptv.conf"
+: > "$tmp/log"
+sh "$router/install.sh" --enable-recovery
+cmp "$router/kpn-iptv.conf" "$cache/kpn-iptv.conf"
+not_logged 'systemctl stop'
+printf '%s\n' '# newer live comment' >> "$router/kpn-iptv.conf"
+sh "$router/install.sh" --recover
+grep -qxF '# newer live comment' "$router/kpn-iptv.conf"
+
 # Simulate firmware removing the installed script, units and enable symlinks.
 rm "$router/bin/kpn-iptv" "$router/systemd/kpn-iptv.service" \
     "$router/systemd/kpn-iptv-recover.service" "$tmp/service-running" \
-    "$tmp/service-enabled" "$tmp/recovery-enabled"
+    "$tmp/service-enabled" "$tmp/recovery-enabled" "$tmp/improxy-running" "$router/kpn-iptv.conf"
 : > "$tmp/log"
 sh "$router/install.sh" --recover
 cmp "$script" "$router/bin/kpn-iptv"
 cmp "$SOURCE_DIR/kpn-iptv.service" "$router/systemd/kpn-iptv.service"
 cmp "$SOURCE_DIR/kpn-iptv-recover.service" "$router/systemd/kpn-iptv-recover.service"
+cmp "$cache/kpn-iptv.conf" "$router/kpn-iptv.conf"
+grep -qx 'QUICKLEAVE=disable' "$router/kpn-iptv.conf"
 log_has 'systemctl --no-block start kpn-iptv.service'
 not_logged 'curl '
 
@@ -364,9 +392,9 @@ not_logged 'systemctl --no-block start'
 printf '%s\n' 'KPN IPTV offline recovery mock tests passed'
 
 # A running previous release and its matching offline cache.
-for tool in flock sleep; do ln -s mock "$tmp/bin/$tool"; done
-cp "$script" "$router/bin/kpn-iptv"
-printf '%s\n' '# previous version fixture' >> "$router/bin/kpn-iptv"
+ln -s mock "$tmp/bin/sleep"
+printf '%s\n' '#!/bin/sh' '# previous version fixture' '[ "${1:-}" = check ] && [ "$#" -eq 1 ]' > "$router/bin/kpn-iptv"
+rm "$router/kpn-iptv.conf" "$cache/kpn-iptv.conf"
 cp "$router/bin/kpn-iptv" "$cache/kpn-iptv"
 chmod 0600 "$cache/install.sh"
 (cd "$cache" && sha256sum kpn-iptv kpn-iptv.service install.sh kpn-iptv-recover.service > SHA256SUMS)
@@ -395,6 +423,7 @@ test -s "$router/lease"
 test -f "$tmp/service-enabled" && test -f "$tmp/recovery-enabled"
 not_logged 'systemctl disable'
 
+rm "$router/kpn-iptv.conf"
 : > "$tmp/log"
 sh "$router/install.sh" --upgrade > "$tmp/upgrade-output"
 cat "$tmp/upgrade-output"
@@ -403,6 +432,8 @@ cmp "$script" "$cache/kpn-iptv"
 test -x "$cache/install.sh"
 (cd "$cache" && sha256sum -c SHA256SUMS)
 test -s "$router/lease"
+cmp "$SOURCE_DIR/kpn-iptv.conf" "$router/kpn-iptv.conf"
+cmp "$router/kpn-iptv.conf" "$cache/kpn-iptv.conf"
 not_logged 'systemctl disable'
 backup=$(sed -n 's/^Backup saved: //p' "$tmp/upgrade-output")
 test -x "$backup/install.sh"
@@ -415,4 +446,13 @@ grep -qF '# previous version fixture' "$router/bin/kpn-iptv"
 cmp "$tmp/previous-checksums" "$cache/SHA256SUMS"
 test ! -x "$cache/install.sh"
 test -s "$router/lease"
+
+# A newer release must keep the existing config byte-for-byte, even when
+# it differs from the downloaded template. Save that copy for recovery.
+sed 's/^QUICKLEAVE=.*/QUICKLEAVE=disable/' "$SOURCE_DIR/kpn-iptv.conf" > "$router/kpn-iptv.conf"
+printf '%s\n' '# keep my comment' >> "$router/kpn-iptv.conf"
+cp "$router/kpn-iptv.conf" "$tmp/custom-settings"
+sh "$router/install.sh" --upgrade
+cmp "$tmp/custom-settings" "$router/kpn-iptv.conf"
+cmp "$tmp/custom-settings" "$cache/kpn-iptv.conf"
 printf '%s\n' 'KPN IPTV upgrade and rollback mock tests passed'

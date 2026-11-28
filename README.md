@@ -1,6 +1,6 @@
 # KPN multicast IPTV on the UXG-Lite
 
-A standalone service for KPN multicast IPTV on a UniFi UXG-Lite. It uses tools already supplied by the gateway firmware. It does not install packages and is not intended for other providers or network layouts.
+A standalone service for KPN multicast IPTV on a UniFi UXG-Lite. It uses tools already supplied by the gateway firmware and does not install packages. The included configuration is for this layout:
 
 - KPN IPTV: `eth1` → WAN VLAN `4` (`iptv`) → `improxy` → `br100` (local VLAN `100`).
 - IPTV DHCP sends `IPTV_RG` (option 60) and requests classless routes (option 121). It ignores any offered default route and DNS. It adds one masquerade rule matching only traffic routed out of `iptv`.
@@ -11,21 +11,23 @@ A standalone service for KPN multicast IPTV on a UniFi UXG-Lite. It uses tools a
 
 Trial during a maintenance window with local access. Stop and disable any other service or boot hook that manages IPTV on the gateway. Leave UniFi’s built-in IPTV proxy off while this service is in use.
 
-Run this one-liner **as root on the UXG-Lite**, not on your workstation. The URL pins the installer and both installed files to the same release:
+Run this one-liner **as root on the UXG-Lite**, not on your workstation. The URL pins the installer and its downloads to the same release:
 
 ```sh
-installer="$(curl -fsSL https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.3/install.sh)" && sh -c "$installer"
+installer="$(curl -fsSL https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.4/install.sh)" && sh -c "$installer"
 ```
 
-The installer checks for `eth1`, `br100`, `improxy`, and the DHCP client before installing anything. It stages the script and systemd unit, then prints the CLI runbook. The default mode does not start, stop, or enable any service and refuses to overwrite differing files. To inspect before running, download [the pinned installer](https://github.com/roelsroels/kpn-iptv-uxg-lite/blob/v0.3.3/install.sh) first and run `sh install.sh` after review. Use `sh install.sh --help` for the runbook or `sh install.sh --status` for read-only diagnostics. If using the one-liner, pass options as `sh -c "$installer" -- --status` in the same shell.
+The installer checks the configured WAN and bridge interfaces, `improxy`, and the DHCP client before installing anything. It stages the script, systemd unit, and default config (only if absent), then prints the CLI runbook. The default mode does not start, stop, or enable any service. To inspect before running, download [the pinned installer](https://github.com/roelsroels/kpn-iptv-uxg-lite/blob/v0.3.4/install.sh) first and run `sh install.sh` after review. Use `sh install.sh --help` for the runbook or `sh install.sh --status` for read-only diagnostics. If using the one-liner, pass options as `sh -c "$installer" -- --status` in the same shell.
 
 <details>
 <summary>Manual copy, without the installer</summary>
 
-Copy `kpn-iptv` and `kpn-iptv.service` from the same release to the router. From that directory as root:
+Copy `kpn-iptv`, `kpn-iptv.service`, and `kpn-iptv.conf` from the same release to the router. For a fresh installation, run from that directory as root:
 
 ```sh
-sh ./kpn-iptv check &&
+sh ./kpn-iptv check ./kpn-iptv.conf &&
+    [ ! -e /etc/kpn-iptv.conf ] && [ ! -L /etc/kpn-iptv.conf ] &&
+    install -m 0644 kpn-iptv.conf /etc/kpn-iptv.conf &&
     install -m 0755 kpn-iptv /usr/local/sbin/kpn-iptv &&
     install -m 0644 kpn-iptv.service /etc/systemd/system/kpn-iptv.service &&
     systemctl daemon-reload
@@ -43,17 +45,29 @@ ip -4 route show dev iptv
 ip -4 mroute show
 ```
 
-Tune both boxes to the same live channel in multicast mode, then switch channels on one. Verify the other keeps playing and the multicast routing table shows traffic from the IPTV interface toward the bridge. Also test different live channels, playback after standby, replay, and normal internet access. If changing channels on one box interrupts the other, try setting `quickleave disable` in the script and retest before making the change permanent.
+Tune both boxes to the same live channel in multicast mode, then switch channels on one. Verify the other keeps playing and the multicast routing table shows traffic from the IPTV interface toward the bridge. Also test different live channels, playback after standby, replay, and normal internet access. If changing channels on one box interrupts the other, try `QUICKLEAVE=disable` in the config and retest.
 
 If the trial passes, run `systemctl enable kpn-iptv.service`. Check service startup after a subsequent reboot. Keep an off-router copy: UniFi firmware updates may remove custom system files.
 
 ## Commands on the gateway
 
-`kpn-iptv` is the executable at `/usr/local/sbin/kpn-iptv`. systemd uses it to start the service; from the shell, run `kpn-iptv` for help, `kpn-iptv check` for dependencies, or `kpn-iptv status` for diagnostics. `kpn-iptv check-updates` checks GitHub without installing anything.
+`kpn-iptv` is the executable at `/usr/local/sbin/kpn-iptv`. systemd uses it to start the service; from the shell, run `kpn-iptv` for help, `kpn-iptv check` to validate the config and dependencies, or `kpn-iptv status` for diagnostics. `kpn-iptv check-updates` checks GitHub without installing anything.
 
 Interactive root help and status can show an update notice. The check has a three-second timeout and is cached for one hour, even if GitHub is unreachable. It never starts an upgrade. Service startup, DHCP, recovery, and non-interactive help/status never check GitHub.
 
 The files in `/persistent/kpn-iptv` are a separate recovery copy. Its `install.sh` is executable by root. Keep it even while the PATH command is working: firmware can remove files under `/usr/local`. If the persistent partition is mounted `noexec`, use `sh /persistent/kpn-iptv/install.sh` with the same options.
+
+## Gateway configuration
+
+Edit `/etc/kpn-iptv.conf` as root. The [example file](kpn-iptv.conf) lists all settings: WAN and bridge interfaces, VLAN, IGMP and quickleave, DHCP, routes, and timing. Use one unquoted `KEY=value` per line; blank lines and lines beginning with `#` are allowed. The file is parsed as data, not executed. Set `UPDATE_CACHE_SECONDS=0` to disable passive update notices without disabling `kpn-iptv check-updates` or `kpn-iptv upgrade`.
+
+After editing, validate and restart when a brief TV interruption is OK:
+
+```sh
+kpn-iptv check && systemctl restart kpn-iptv.service
+```
+
+After verifying live TV, rerun `sh /persistent/kpn-iptv/install.sh --enable-recovery` if you opted into offline recovery. It updates the saved config without restarting IPTV. Keep a separate copy of your config off the gateway.
 
 ## After a firmware upgrade
 
@@ -62,10 +76,10 @@ The files in `/persistent/kpn-iptv` are a separate recovery copy. Its `install.s
 Once live multicast has been tested and `kpn-iptv.service` is running and enabled, opt in from the gateway's root shell:
 
 ```sh
-installer="$(curl -fsSL https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.3/install.sh)" && sh -c "$installer" -- --enable-recovery
+installer="$(curl -fsSL https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.4/install.sh)" && sh -c "$installer" -- --enable-recovery
 ```
 
-The installer checks that the installed IPTV files match the release and `/persistent` is a dedicated, writable ext4 mount. It saves checksummed working files under `/persistent/kpn-iptv` and enables the separate recovery boot unit without restarting IPTV.
+The installer checks that the installed IPTV files match the release and `/persistent` is a dedicated, writable ext4 mount. It saves the checksummed release and current config under `/persistent/kpn-iptv` and enables the separate recovery boot unit without restarting IPTV.
 
 On the UXG-Lite 6.0.19 image, `/persistent` is the separate partition UniFi also uses for package recovery. `/data` can just be a directory on the root overlay.
 
@@ -88,13 +102,13 @@ sh /persistent/kpn-iptv/install.sh --status
 
 When you can briefly interrupt live TV, run `kpn-iptv upgrade` as root. It checks the latest stable GitHub release and installs it only if it is newer. If the check fails or there is no newer release, nothing restarts. Use `kpn-iptv upgrade VERSION` to select a specific tag. The updater always downloads a tagged installer, not a floating branch.
 
-From v0.3.2, use `kpn-iptv upgrade v0.3.3` once to get the automatic lookup. For versions without a PATH upgrade command, run the tagged installer with `--upgrade`:
+From v0.3.2, use `kpn-iptv upgrade v0.3.4` once to get both automatic lookup and the separate config. For versions without a PATH upgrade command, run the tagged installer with `--upgrade`:
 
 ```sh
-installer="$(curl -fsSL https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.3/install.sh)" && sh -c "$installer" -- --upgrade
+installer="$(curl -fsSL https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.4/install.sh)" && sh -c "$installer" -- --upgrade
 ```
 
-The upgrade requires a working KPN IPTV service, a writable `/persistent` mount, and `flock`. It fetches and checks the new files before stopping anything. It saves the existing program, main unit and recovery cache (if present) in a private directory under `/persistent`, then replaces them together and restarts IPTV. It preserves which units are enabled at boot. It checks for a DHCP lease and the proxy, not whether a TV is displaying the multicast stream; tune a live channel to confirm that separately.
+The upgrade requires a working KPN IPTV service, a writable `/persistent` mount, and `flock`. It fetches and checks the new files before stopping anything. It backs up the existing program, main unit, config and recovery cache (if present) in a private directory under `/persistent`. Upgrading from v0.3.3 or older creates the config with the previous stock settings. An existing `/etc/kpn-iptv.conf` is preserved as-is, and the recovery copy is updated if recovery was enabled. The upgrade preserves which units are enabled at boot and checks for a DHCP lease and the proxy. Tune a live channel to confirm TV playback.
 
 If the new service fails to become ready, the installer automatically tries to restore the previous version and start it. It prints an offline `--rollback PATH` command using the exact saved directory, which you can also run later. Keep that backup until the new version is verified. This updates KPN IPTV only; it does not update UniFi firmware.
 

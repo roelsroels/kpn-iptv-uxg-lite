@@ -2,20 +2,67 @@
 # KPN routed IPTV for one UXG-Lite. See README.md before running.
 set -eu
 set -f
-version=v0.3.3
+version=v0.3.4
 repository=https://github.com/roelsroels/kpn-iptv-uxg-lite
 cached_installer=/persistent/kpn-iptv/install.sh
 update_cache=/run/kpn-iptv-updates
-wan=eth1
-iptv=iptv
-lan=br100
+config_path=/etc/kpn-iptv.conf
 owner=kpn-iptv:managed
-route_proto=242
-route_metric=425
 run_dir=${RUNTIME_DIRECTORY:-/run/kpn-iptv}
 lease_file=$run_dir/lease
+active_config=$run_dir/active.conf
 
 fail() { printf 'kpn-iptv: %s\n' "$*" >&2; exit 1; }
+
+config_number() {
+    case $value in ''|*[!0-9]*|0[0-9]*) fail "invalid number for $key in $config" ;; esac
+    [ "${#value}" -le 9 ] && [ "$value" -ge "$1" ] && [ "$value" -le "$2" ] || \
+        fail "$key must be between $1 and $2 in $config"
+}
+
+config_interface() {
+    case $value in ''|-*|.|..|*[!a-zA-Z0-9_.-]*) fail "invalid interface for $key in $config" ;; esac
+    [ "${#value}" -le 15 ] || fail "interface name too long for $key in $config"
+}
+
+load_config() {
+    config=$1
+    [ -f "$config" ] && [ ! -L "$config" ] && [ -r "$config" ] || fail "missing or invalid configuration: $config"
+    seen='|'
+    count=0
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in ''|\#*) continue ;; *=*) ;; *) fail "expected KEY=value in $config" ;; esac
+        key=${line%%=*}
+        value=${line#*=}
+        case $seen in *"|$key|"*) fail "duplicate setting $key in $config" ;; esac
+        case $key in
+            WAN_INTERFACE) config_interface; wan=$value ;;
+            WAN_VLAN) config_number 1 4094; wan_vlan=$value ;;
+            IPTV_INTERFACE) config_interface; iptv=$value ;;
+            LAN_INTERFACE) config_interface; lan=$value ;;
+            IGMP_VERSION) config_number 2 3; igmp_version=$value ;;
+            QUICKLEAVE) case $value in enable|disable) quickleave=$value ;; *) fail 'QUICKLEAVE must be enable or disable' ;; esac ;;
+            DHCP_VENDOR_CLASS)
+                case $value in ''|*[!a-zA-Z0-9_.-]*) fail 'invalid DHCP_VENDOR_CLASS' ;; esac
+                [ "${#value}" -le 255 ] || fail 'DHCP_VENDOR_CLASS is too long'
+                dhcp_vendor=$value ;;
+            DHCP_ATTEMPTS) config_number 1 30; dhcp_attempts=$value ;;
+            DHCP_INTERVAL_SECONDS) config_number 1 30; dhcp_interval=$value ;;
+            ROUTE_PROTOCOL) config_number 100 255; route_proto=$value ;;
+            ROUTE_METRIC) config_number 1 999999999; route_metric=$value ;;
+            INTERFACE_WAIT_SECONDS) config_number 1 300; interface_wait=$value ;;
+            LEASE_WAIT_SECONDS) config_number 1 300; lease_wait=$value ;;
+            MONITOR_INTERVAL_SECONDS) config_number 1 60; monitor_interval=$value ;;
+            UPDATE_CACHE_SECONDS) config_number 0 86400; update_cache_seconds=$value ;;
+            UPDATE_TIMEOUT_SECONDS) config_number 2 10; update_timeout=$value ;;
+            *) fail "unknown setting $key in $config" ;;
+        esac
+        seen=$seen$key'|'
+        count=$((count + 1))
+    done < "$config"
+    [ "$count" -eq 16 ] || fail "incomplete configuration: compare $config with the release template"
+    [ "$iptv" != "$wan" ] && [ "$iptv" != "$lan" ] && [ "$wan" != "$lan" ] || fail 'WAN, IPTV and LAN interface names must differ'
+}
 
 title() { printf 'KPN IPTV %s | %s\n' "$version" "$repository"; }
 
@@ -62,7 +109,7 @@ check_updates() {
 }
 
 cached_release() {
-    # Cache both success and failure for an hour, only under a root-owned
+    # Cache both success and failure, only under a root-owned
     # directory. No persistent files are written by passive checks.
     [ ! -L "$update_cache" ] || return 1
     if [ ! -d "$update_cache" ]; then mkdir -m 0700 "$update_cache" 2>/dev/null || return 1; fi
@@ -71,12 +118,12 @@ cached_release() {
     receipt=$update_cache/latest
     if [ -f "$receipt" ] && [ ! -L "$receipt" ] && read -r checked saved < "$receipt" && \
         printf '%s\n' "$checked" | grep -Exq '[1-9][0-9]{0,11}' && \
-        [ "$checked" -le "$now" ] && [ "$((now - checked))" -lt 3600 ]; then
+        [ "$checked" -le "$now" ] && [ "$((now - checked))" -lt "$update_cache_seconds" ]; then
         valid_version "$saved" || return 1
         printf '%s\n' "$saved"
         return
     fi
-    saved=$(latest_release 3 2>/dev/null) || saved=-
+    saved=$(latest_release "$update_timeout" 2>/dev/null) || saved=-
     tmp=$(mktemp "$update_cache/latest.XXXXXXXX") || return 1
     if ! printf '%s %s\n' "$now" "$saved" > "$tmp" || ! mv -f "$tmp" "$receipt"; then
         rm -f "$tmp"
@@ -88,7 +135,7 @@ cached_release() {
 
 update_notice() {
     [ -t 1 ] && [ "$(id -u)" = 0 ] || return 0
-    if available=$(cached_release 2>/dev/null) && newer_release "$available"; then
+    if available=$(load_config "$config_path" 2>/dev/null; [ "$update_cache_seconds" -gt 0 ] && cached_release 2>/dev/null) && newer_release "$available"; then
         printf '\nUpdate available: %s. Run kpn-iptv upgrade when live TV can pause.\n' "$available"
     fi
 }
@@ -96,7 +143,7 @@ update_notice() {
 help() {
     title
     printf '%s\n' \
-        '  kpn-iptv check           Check required gateway software.' \
+        '  kpn-iptv check           Validate the configuration and prerequisites.' \
         '  kpn-iptv status          Show the service, IPTV lease, routes and logs.' \
         '  kpn-iptv check-updates    Check GitHub without installing anything.' \
         '  kpn-iptv upgrade         Install the latest stable release if newer; live TV will pause.' \
@@ -105,6 +152,7 @@ help() {
         '  kpn-iptv help            Show these commands.' \
         '' \
         'Use systemctl to start or stop kpn-iptv.service.' \
+        "Edit $config_path and run kpn-iptv check before restarting IPTV." \
         "If the PATH command is missing after a firmware upgrade: sh $cached_installer --recover"
     update_notice
 }
@@ -114,14 +162,12 @@ status() {
     if [ -r "$cached_installer" ]; then exec sh "$cached_installer" --status; fi
     title
     systemctl show --no-pager -p ActiveState -p UnitFileState -p NRestarts kpn-iptv.service || :
-    ip -4 addr show dev iptv || :
-    ip -4 route show dev iptv || :
-    ip -4 -s mroute show || :
+    (network_status) || :
     journalctl -b -u kpn-iptv.service --no-pager -n 40 || :
 }
 
 upgrade_cli() {
-    usage='use kpn-iptv upgrade or kpn-iptv upgrade VERSION (for example v0.3.3)'
+    usage='use kpn-iptv upgrade or kpn-iptv upgrade VERSION (for example v0.3.4)'
     [ "$#" -le 1 ] || fail "$usage"
     [ "$(id -u)" = 0 ] || fail 'run the upgrade from the gateway’s root shell'
     if [ "$#" -eq 0 ]; then
@@ -140,6 +186,15 @@ upgrade_cli() {
     [ -n "$installer" ] || fail "empty installer for $1"
     # Do not keep this script open while the installer replaces it.
     exec sh -c "$installer" -- --upgrade
+}
+
+network_status() {
+    if [ -f "$active_config" ]; then load_config "$active_config"; else load_config "$config_path"; fi
+    printf 'IPTV: %s VLAN %s (%s) → %s, IGMPv%s, quickleave %s\n' \
+        "$wan" "$wan_vlan" "$iptv" "$lan" "$igmp_version" "$quickleave"
+    ip -4 addr show dev "$iptv" || :
+    ip -4 route show dev "$iptv" || :
+    ip -4 -s mroute show || :
 }
 
 owns_link() {
@@ -227,7 +282,7 @@ check_requirements() {
         printf '%s\n' 'kpn-iptv: improxy is missing or not executable. Restore it for this UXG-Lite firmware, then rerun kpn-iptv check.' >&2
         exit 78
     fi
-    for dependency in ip iptables pgrep awk grep sed cmp seq; do
+    for dependency in ip iptables pgrep awk grep sed cmp seq install; do
         command -v "$dependency" >/dev/null || fail "missing $dependency"
     done
     if dhcp_bin=$(command -v udhcpc); then
@@ -242,6 +297,10 @@ check_requirements() {
 run() {
     check_requirements
     [ -d "$run_dir" ] || fail 'start this through kpn-iptv.service'
+    [ -f "$config_path" ] && [ ! -L "$config_path" ] || fail "missing or invalid configuration: $config_path"
+    next_config=$run_dir/next.conf
+    install -m 0600 "$config_path" "$next_config"
+    load_config "$next_config"
     set -- "$dhcp_bin"
     if [ -n "$dhcp_applet" ]; then set -- "$@" "$dhcp_applet"; fi
 
@@ -249,45 +308,45 @@ run() {
         fail 'another IGMP proxy is running; stop it before starting KPN IPTV'
     fi
     if ip link show dev "$iptv" >/dev/null 2>&1; then
-        fail 'iptv already exists; use the documented reboot cutover, not manual interface deletion'
+        fail "$iptv already exists; use the documented reboot cutover, not manual interface deletion"
     fi
-    for attempt in $(seq 1 30); do
+    for attempt in $(seq 1 "$interface_wait"); do
         if ip link show dev "$wan" >/dev/null 2>&1 && \
             [ -n "$(ip -4 -o addr show dev "$lan" scope global 2>/dev/null)" ]; then break; fi
-        [ "$attempt" -lt 30 ] || fail "$wan or the IPv4 address on $lan is not ready"
+        [ "$attempt" -lt "$interface_wait" ] || fail "$wan or the IPv4 address on $lan is not ready"
         sleep 1
     done
 
     rm -f "$lease_file" "$run_dir/lease.new"
-    ip link add link "$wan" name "$iptv" type vlan id 4
-    if ! ip link set dev "$iptv" alias "$owner"; then
+    ip link add link "$wan" name "$iptv" type vlan id "$wan_vlan"
+    if ! ip link set dev "$iptv" alias "$owner" || ! mv -f "$next_config" "$active_config"; then
         ip link delete dev "$iptv"
         fail 'could not mark the new IPTV interface'
     fi
     ip link set dev "$iptv" up
     nat -C 2>/dev/null || nat -A
 
-    "$@" -f -n -R -t 5 -T 3 -i "$iptv" -s "$0" -O staticroutes -V IPTV_RG &
+    "$@" -f -n -R -t "$dhcp_attempts" -T "$dhcp_interval" -i "$iptv" -s "$0" -O staticroutes -V "$dhcp_vendor" &
     dhcp_pid=$!
-    for attempt in $(seq 1 25); do
+    for attempt in $(seq 1 "$lease_wait"); do
         [ ! -s "$lease_file" ] || break
         kill -0 "$dhcp_pid" 2>/dev/null || fail 'DHCP client exited before configuring the lease'
         sleep 1
     done
-    [ -s "$lease_file" ] || fail 'no usable IPTV lease on WAN VLAN 4'
+    [ -s "$lease_file" ] || fail "no usable IPTV lease on WAN VLAN $wan_vlan"
     read -r initial_address < "$lease_file"
 
-    printf '%s\n' 'igmp enable version 3' 'mld disable' 'quickleave enable' \
+    printf '%s\n' "igmp enable version $igmp_version" 'mld disable' "quickleave $quickleave" \
         "upstream $iptv" "downstream $lan" > "$run_dir/improxy.conf"
     "$proxy_bin" -c "$run_dir/improxy.conf" &
     proxy_pid=$!
-    printf 'kpn-iptv: started IGMPv3 between %s and %s\n' "$iptv" "$lan"
+    printf 'kpn-iptv: started IGMPv%s between %s and %s\n' "$igmp_version" "$iptv" "$lan"
 
     # systemd stops both children before ExecStopPost cleans up the interface.
     while kill -0 "$dhcp_pid" 2>/dev/null && kill -0 "$proxy_pid" 2>/dev/null; do
         current_address=$(sed -n '1p' "$lease_file" 2>/dev/null || :)
         [ "$current_address" = "$initial_address" ] && owns_link || fail 'IPTV lease or interface changed; restarting'
-        sleep 2
+        sleep "$monitor_interval"
     done
     fail 'DHCP client or IGMP proxy exited'
 }
@@ -295,6 +354,7 @@ run() {
 case ${1:-help} in
     help|-h|--help) help ;;
     status) [ "$#" -eq 1 ] || fail 'status takes no arguments'; status ;;
+    network-status) network_status ;;
     check-updates) [ "$#" -eq 1 ] || fail 'check-updates takes no arguments'; check_updates ;;
     upgrade) shift; upgrade_cli "$@" ;;
     recover)
@@ -302,11 +362,23 @@ case ${1:-help} in
         [ -r "$cached_installer" ] || fail 'offline recovery has not been enabled'
         exec sh "$cached_installer" --recover ;;
     check)
+        [ "$#" -le 2 ] || fail 'use check [CONFIG]'
         check_requirements
+        load_config "${2:-$config_path}"
         printf 'kpn-iptv: requirements OK (improxy: %s; DHCP: %s%s)\n' \
             "$proxy_bin" "$dhcp_bin" "${dhcp_applet:+ $dhcp_applet}" ;;
     run) run ;;
-    cleanup) cleanup ;;
-    bound|renew|deconfig|nak|leasefail) dhcp_event "$1" ;;
+    preflight)
+        load_config "${2:-$config_path}"
+        ip link show dev "$wan" >/dev/null 2>&1 || fail "WAN interface $wan is missing"
+        ip link show dev "$lan" >/dev/null 2>&1 || fail "IPTV bridge $lan is missing" ;;
+    interface) load_config "${2:-$config_path}"; printf '%s\n' "$iptv" ;;
+    startup-timeout)
+        load_config "${2:-$config_path}"
+        # Include the systemd restart delay and time to confirm proxy startup.
+        printf '%s\n' "$((interface_wait + lease_wait + 35))" ;;
+    cleanup)
+        if [ -f "$active_config" ]; then load_config "$active_config"; cleanup; fi ;;
+    bound|renew|deconfig|nak|leasefail) load_config "$active_config"; dhcp_event "$1" ;;
     *) fail 'unknown command; use kpn-iptv help' ;;
 esac
