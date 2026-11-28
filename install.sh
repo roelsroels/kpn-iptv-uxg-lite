@@ -2,7 +2,7 @@
 # Stage the versioned KPN IPTV files. Cutover is a separate manual step.
 set -eu
 
-version=v0.3.1
+version=v0.3.2
 repository=https://github.com/roelsroels/kpn-iptv-uxg-lite
 base_url=https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/$version
 script_path=/usr/local/sbin/kpn-iptv
@@ -15,6 +15,7 @@ cache_files='kpn-iptv kpn-iptv.service install.sh kpn-iptv-recover.service SHA25
 
 fail() { printf 'kpn-iptv installer: %s\n' "$*" >&2; exit 1; }
 title() { printf 'KPN IPTV %s | %s\n' "$version" "$repository"; }
+cache_mode() { case $1 in install.sh) printf '0700\n' ;; *) printf '0600\n' ;; esac; }
 
 cleanup() {
     rm -f "$stage/kpn-iptv" "$stage/kpn-iptv.service" "$stage/install.sh" \
@@ -34,6 +35,7 @@ guide() {
         '  --recover         Restore missing files from the opted-in cache and start IPTV.' \
         '  --help            Show this runbook.' \
         '  From the curl one-liner, pass options with: sh -c "$installer" -- --status' \
+        '  Once installed, kpn-iptv on PATH shows help and accepts status or upgrade VERSION.' \
         '' \
         'FIRST CUTOVER (skip if kpn-iptv is already working):' \
         '  Stop and disable other IPTV proxies and their boot hooks, including UniFi IPTV.' \
@@ -174,8 +176,9 @@ enable_recovery() {
     done
     if [ ! -d "$cache" ]; then install -d -m 0700 "$cache"; fi
     for item in kpn-iptv kpn-iptv.service install.sh kpn-iptv-recover.service SHA256SUMS; do
-        [ -e "$cache/$item" ] || install -m 0600 "$stage/$item" "$cache/$item"
+        [ -e "$cache/$item" ] || install -m "$(cache_mode "$item")" "$stage/$item" "$cache/$item"
     done
+    chmod 0700 "$cache/install.sh"
     [ -e "$recovery_unit" ] || install -m 0644 "$stage/kpn-iptv-recover.service" "$recovery_unit"
     systemctl daemon-reload
     systemctl enable kpn-iptv-recover.service
@@ -257,7 +260,13 @@ switch_release() {
     install -m 0755 "$1/kpn-iptv" "$script_path" || return 1
     install -m 0644 "$1/kpn-iptv.service" "$unit_path" || return 1
     if [ -d "$cache" ]; then
-        for item in $cache_files; do install -m 0600 "$2/$item" "$cache/$item" || return 1; done
+        for item in $cache_files; do
+            if [ "$2" = "${stage:-}" ]; then
+                install -m "$(cache_mode "$item")" "$2/$item" "$cache/$item" || return 1
+            else
+                cp -p "$2/$item" "$cache/$item" || return 1
+            fi
+        done
     fi
     systemctl daemon-reload || return 1
     systemctl reset-failed kpn-iptv.service || :
@@ -305,7 +314,7 @@ upgrade() {
     backup=$(mktemp -d "$persistent/kpn-iptv-backup.XXXXXXXX")
     cp -p "$script_path" "$backup/kpn-iptv"
     cp -p "$unit_path" "$backup/kpn-iptv.service"
-    install -m 0600 "$stage/install.sh" "$backup/install.sh"
+    install -m 0700 "$stage/install.sh" "$backup/install.sh"
     if [ -d "$cache" ]; then
         install -d -m 0700 "$backup/cache"
         for item in $cache_files; do cp -p "$cache/$item" "$backup/cache/$item"; done

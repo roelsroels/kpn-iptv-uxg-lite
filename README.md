@@ -14,10 +14,10 @@ Trial during a maintenance window with local access. Stop and disable any other 
 Run this one-liner **as root on the UXG-Lite**, not on your workstation. The URL pins the installer and both installed files to the same release:
 
 ```sh
-installer="$(curl -fsSL https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.1/install.sh)" && sh -c "$installer"
+installer="$(curl -fsSL https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.2/install.sh)" && sh -c "$installer"
 ```
 
-The installer checks for `eth1`, `br100`, `improxy`, and the DHCP client before installing anything. It stages the script and systemd unit, then prints the CLI runbook. The default mode does not start, stop, or enable any service and refuses to overwrite differing files. To inspect before running, download [the pinned installer](https://github.com/roelsroels/kpn-iptv-uxg-lite/blob/v0.3.1/install.sh) first and run `sh install.sh` after review. Use `sh install.sh --help` for the runbook or `sh install.sh --status` for read-only diagnostics. If using the one-liner, pass options as `sh -c "$installer" -- --status` in the same shell.
+The installer checks for `eth1`, `br100`, `improxy`, and the DHCP client before installing anything. It stages the script and systemd unit, then prints the CLI runbook. The default mode does not start, stop, or enable any service and refuses to overwrite differing files. To inspect before running, download [the pinned installer](https://github.com/roelsroels/kpn-iptv-uxg-lite/blob/v0.3.2/install.sh) first and run `sh install.sh` after review. Use `sh install.sh --help` for the runbook or `sh install.sh --status` for read-only diagnostics. If using the one-liner, pass options as `sh -c "$installer" -- --status` in the same shell.
 
 <details>
 <summary>Manual copy, without the installer</summary>
@@ -47,6 +47,12 @@ Tune both boxes to the same live channel in multicast mode, then switch channels
 
 If the trial passes, run `systemctl enable kpn-iptv.service`. Check service startup after a subsequent reboot. Keep an off-router copy: UniFi firmware updates may remove custom system files.
 
+## Commands on the gateway
+
+`kpn-iptv` is the executable at `/usr/local/sbin/kpn-iptv`. systemd uses it to start the service; from the shell, run `kpn-iptv` for help, `kpn-iptv check` for dependencies, or `kpn-iptv status` for read-only diagnostics. `kpn-iptv upgrade VERSION` uses the installer from an explicit release tag; it never tracks a floating branch.
+
+The files in `/persistent/kpn-iptv` are a separate recovery copy. Its `install.sh` is executable by root. Keep it even while the PATH command is working: firmware can remove files under `/usr/local`. If the persistent partition is mounted `noexec`, use `sh /persistent/kpn-iptv/install.sh` with the same options.
+
 ## After a firmware upgrade
 
 ### Enable offline recovery before upgrading
@@ -54,7 +60,7 @@ If the trial passes, run `systemctl enable kpn-iptv.service`. Check service star
 Once live multicast has been tested and `kpn-iptv.service` is running and enabled, opt in from the gateway's root shell:
 
 ```sh
-installer="$(curl -fsSL https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.1/install.sh)" && sh -c "$installer" -- --enable-recovery
+installer="$(curl -fsSL https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.2/install.sh)" && sh -c "$installer" -- --enable-recovery
 ```
 
 The installer checks that the installed IPTV files match the release and `/persistent` is a dedicated, writable ext4 mount. It saves checksummed working files under `/persistent/kpn-iptv` and enables the separate recovery boot unit without restarting IPTV.
@@ -78,10 +84,10 @@ sh /persistent/kpn-iptv/install.sh --status
 
 ## Upgrade KPN IPTV
 
-When you can briefly interrupt live TV, run the new release’s installer as root with `--upgrade`:
+When you can briefly interrupt live TV, use `kpn-iptv upgrade VERSION` as root, replacing `VERSION` with the desired tag. To upgrade from an installation that predates this command, run the new release’s installer with `--upgrade`:
 
 ```sh
-installer="$(curl -fsSL https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.1/install.sh)" && sh -c "$installer" -- --upgrade
+installer="$(curl -fsSL https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.2/install.sh)" && sh -c "$installer" -- --upgrade
 ```
 
 The upgrade requires a working KPN IPTV service, a writable `/persistent` mount, and `flock`. It fetches and checks the new files before stopping anything. It saves the existing program, main unit and recovery cache (if present) in a private directory under `/persistent`, then replaces them together and restarts IPTV. It preserves which units are enabled at boot. It checks for a DHCP lease and the proxy, not whether a TV is displaying the multicast stream; tune a live channel to confirm that separately.

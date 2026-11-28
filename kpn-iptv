@@ -2,6 +2,9 @@
 # KPN routed IPTV for one UXG-Lite. See README.md before running.
 set -eu
 set -f
+version=v0.3.2
+repository=https://github.com/roelsroels/kpn-iptv-uxg-lite
+cached_installer=/persistent/kpn-iptv/install.sh
 wan=eth1
 iptv=iptv
 lan=br100
@@ -12,6 +15,44 @@ run_dir=${RUNTIME_DIRECTORY:-/run/kpn-iptv}
 lease_file=$run_dir/lease
 
 fail() { printf 'kpn-iptv: %s\n' "$*" >&2; exit 1; }
+
+title() { printf 'KPN IPTV %s | %s\n' "$version" "$repository"; }
+
+help() {
+    title
+    printf '%s\n' \
+        '  kpn-iptv check           Check required gateway software.' \
+        '  kpn-iptv status          Show the service, IPTV lease, routes and logs.' \
+        '  kpn-iptv upgrade VERSION Upgrade to a pinned release; live TV will pause.' \
+        '  kpn-iptv recover         Restore from the opted-in offline recovery cache.' \
+        '  kpn-iptv help            Show these commands.' \
+        '' \
+        'Use systemctl to start or stop kpn-iptv.service.' \
+        "If the PATH command is missing after a firmware upgrade: sh $cached_installer --recover"
+}
+
+status() {
+    if [ -r "$cached_installer" ]; then exec sh "$cached_installer" --status; fi
+    title
+    systemctl show --no-pager -p ActiveState -p UnitFileState -p NRestarts kpn-iptv.service || :
+    ip -4 addr show dev iptv || :
+    ip -4 route show dev iptv || :
+    ip -4 -s mroute show || :
+    journalctl -b -u kpn-iptv.service --no-pager -n 40 || :
+}
+
+upgrade_cli() {
+    usage='use kpn-iptv upgrade VERSION with a tag such as v0.3.2'
+    [ "$#" -eq 1 ] || fail "$usage"
+    case $1 in *[!v.0-9]*) fail "$usage" ;; esac
+    printf '%s\n' "$1" | grep -Exq 'v[0-9]+\.[0-9]+\.[0-9]+' || fail "$usage"
+    [ "$(id -u)" = 0 ] || fail 'run the upgrade from the gateway’s root shell'
+    installer=$(curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 10 --max-time 60 \
+        "https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/$1/install.sh") || fail "could not download installer for $1"
+    [ -n "$installer" ] || fail "empty installer for $1"
+    # Do not keep this script open while the installer replaces it.
+    exec sh -c "$installer" -- --upgrade
+}
 
 owns_link() {
     case $(ip -d -o link show dev "$iptv" 2>/dev/null) in
@@ -163,7 +204,14 @@ run() {
     fail 'DHCP client or IGMP proxy exited'
 }
 
-case ${1:-} in
+case ${1:-help} in
+    help|-h|--help) help ;;
+    status) [ "$#" -eq 1 ] || fail 'status takes no arguments'; status ;;
+    upgrade) shift; upgrade_cli "$@" ;;
+    recover)
+        [ "$#" -eq 1 ] || fail 'recover takes no arguments'
+        [ -r "$cached_installer" ] || fail 'offline recovery has not been enabled'
+        exec sh "$cached_installer" --recover ;;
     check)
         check_requirements
         printf 'kpn-iptv: requirements OK (improxy: %s; DHCP: %s%s)\n' \
@@ -171,5 +219,5 @@ case ${1:-} in
     run) run ;;
     cleanup) cleanup ;;
     bound|renew|deconfig|nak|leasefail) dhcp_event "$1" ;;
-    *) fail 'use kpn-iptv check for prerequisites or systemctl to manage kpn-iptv.service' ;;
+    *) fail 'unknown command; use kpn-iptv help' ;;
 esac
