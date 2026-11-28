@@ -93,18 +93,28 @@ dhcp_event() {
     trap - EXIT
 }
 
-run() {
-    [ -d "$run_dir" ] || fail 'start this through kpn-iptv.service'
-    for dependency in ip iptables improxy systemctl pgrep awk; do
+check_requirements() {
+    if ! proxy_bin=$(command -v improxy) || [ ! -f "$proxy_bin" ] || [ ! -x "$proxy_bin" ]; then
+        printf '%s\n' 'kpn-iptv: improxy is missing or not executable. Restore it for this UXG-Lite firmware, then rerun kpn-iptv check.' >&2
+        exit 78
+    fi
+    for dependency in ip iptables systemctl pgrep awk grep sed cmp seq; do
         command -v "$dependency" >/dev/null || fail "missing $dependency"
     done
-    if command -v udhcpc >/dev/null; then
-        set -- udhcpc
-    elif command -v busybox >/dev/null && busybox --list | grep -qx udhcpc; then
-        set -- busybox udhcpc
+    if dhcp_bin=$(command -v udhcpc); then
+        dhcp_applet=
+    elif dhcp_bin=$(command -v busybox) && "$dhcp_bin" --list | grep -qx udhcpc; then
+        dhcp_applet=udhcpc
     else
-        fail 'missing udhcpc'
+        fail 'missing udhcpc (standalone or BusyBox applet)'
     fi
+}
+
+run() {
+    check_requirements
+    [ -d "$run_dir" ] || fail 'start this through kpn-iptv.service'
+    set -- "$dhcp_bin"
+    if [ -n "$dhcp_applet" ]; then set -- "$@" "$dhcp_applet"; fi
 
     if systemctl is-active --quiet udm-iptv.service || pgrep -x improxy >/dev/null || \
         pgrep -x igmpproxy >/dev/null; then
@@ -141,7 +151,7 @@ run() {
 
     printf '%s\n' 'igmp enable version 3' 'mld disable' 'quickleave enable' \
         "upstream $iptv" "downstream $lan" > "$run_dir/improxy.conf"
-    improxy -c "$run_dir/improxy.conf" &
+    "$proxy_bin" -c "$run_dir/improxy.conf" &
     proxy_pid=$!
     printf 'kpn-iptv: started IGMPv3 between %s and %s\n' "$iptv" "$lan"
 
@@ -155,8 +165,12 @@ run() {
 }
 
 case ${1:-} in
+    check)
+        check_requirements
+        printf 'kpn-iptv: requirements OK (improxy: %s; DHCP: %s%s)\n' \
+            "$proxy_bin" "$dhcp_bin" "${dhcp_applet:+ $dhcp_applet}" ;;
     run) run ;;
     cleanup) cleanup ;;
     bound|renew|deconfig|nak|leasefail) dhcp_event "$1" ;;
-    *) fail 'use systemctl to manage kpn-iptv.service' ;;
+    *) fail 'use kpn-iptv check for prerequisites or systemctl to manage kpn-iptv.service' ;;
 esac

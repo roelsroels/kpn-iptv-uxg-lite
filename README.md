@@ -9,19 +9,18 @@ A single-purpose alternative to [Fabian Mastenbroek’s udm-iptv](https://github
 
 ## Trial installation
 
-The files have been tested against simulated router commands, not deployed on a live UXG-Lite. Trial during a maintenance window with local access and keep the original package installed. Check that `ip`, `iptables`, `improxy`, and `udhcpc` (or BusyBox’s `udhcpc` applet) exist. If a custom boot hook starts or reinstalls `udm-iptv`, disable that hook for the trial too.
+The files have been tested against simulated router commands, not deployed on a live UXG-Lite. Trial during a maintenance window with local access and keep the original package installed. If a custom boot hook starts or reinstalls `udm-iptv`, disable that hook for the trial too.
 
 Copy `kpn-iptv` and `kpn-iptv.service` to the router. Run these commands **as root on the router**, from the directory containing the copied files:
 
 ```sh
-install -m 0755 kpn-iptv /usr/local/sbin/kpn-iptv
-install -m 0644 kpn-iptv.service /etc/systemd/system/kpn-iptv.service
-systemctl daemon-reload
-systemctl disable udm-iptv.service
-reboot
+install -m 0755 kpn-iptv /usr/local/sbin/kpn-iptv &&
+    install -m 0644 kpn-iptv.service /etc/systemd/system/kpn-iptv.service &&
+    /usr/local/sbin/kpn-iptv check &&
+    systemctl daemon-reload
 ```
 
-The reboot clears any old runtime `iptv` interface or routes. Neither TV service starts automatically on this trial boot. Reconnect, then:
+Only if the check passes and you're ready for the outage, run `systemctl disable udm-iptv.service && reboot`. The reboot clears any old runtime `iptv` interface or routes. Neither TV service starts automatically on this trial boot. Reconnect, then:
 
 ```sh
 systemctl start kpn-iptv.service
@@ -34,6 +33,12 @@ ip -4 mroute show
 Tune both boxes to the same live channel in multicast mode, then switch channels on one. Verify the other keeps playing and the multicast routing table shows traffic from the IPTV interface toward the bridge. Also test different live channels, playback after standby, replay, and normal internet access. If changing channels on one box interrupts the other, try setting `quickleave disable` in the script and retest before making the change permanent.
 
 If the trial passes, run `systemctl enable kpn-iptv.service`. Check service startup after a subsequent reboot. Keep an off-router copy: UniFi firmware updates may remove custom system files.
+
+## After a firmware upgrade
+
+Run `/usr/local/sbin/kpn-iptv check` before starting the service. This is a read-only software check and can also be run as `sh ./kpn-iptv check` from the copied source if the installed script is gone. It checks for `improxy` and the other dependencies, including standalone or BusyBox `udhcpc`.
+
+The service runs the same check before changing any network settings. If `improxy` is missing, it logs the reason and does not repeatedly restart or try to download a replacement. Restore a copy compatible with the current firmware and rerun the check. If the upgrade also removed the custom files, restore the script and unit, run `systemctl daemon-reload`, and confirm that no other IPTV proxy is running before restarting the service.
 
 ## Roll back
 

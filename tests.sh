@@ -32,6 +32,7 @@ case "$tool:$*" in
     'iptables:-w 5 -t nat -C '*) test -f "$MOCK/nat" ;;
     'iptables:-w 5 -t nat -A '*) touch "$MOCK/nat" ;;
     'iptables:-w 5 -t nat -D '*) rm -f "$MOCK/nat" ;;
+    'busybox:--list') printf '%s\n' ash udhcpc ;;
     udhcpc:*)
         while [ "$1" != -s ]; do shift; done
         interface=iptv ip=10.252.0.9 mask=16 staticroutes='10.0.0.0/8 10.252.0.1' \
@@ -42,12 +43,35 @@ case "$tool:$*" in
 esac
 MOCK_TOOL
 chmod u+x "$tmp/bin/mock"
-for tool in ip iptables systemctl pgrep udhcpc improxy; do ln -s mock "$tmp/bin/$tool"; done
+for tool in ip iptables systemctl pgrep udhcpc improxy busybox; do ln -s mock "$tmp/bin/$tool"; done
 export PATH="$tmp/bin:$PATH"
 
 log_has() { grep -qF -- "$1" "$tmp/log"; }
 not_logged() { if log_has "$1"; then printf 'Unexpected: %s\n' "$1" >&2; exit 1; fi; }
 reject() { if "$@"; then printf 'Expected failure: %s\n' "$*" >&2; exit 1; fi; }
+
+# Missing improxy is reported before any network or systemd commands run.
+sh_bin=$(command -v sh)
+mv "$tmp/bin/improxy" "$tmp/bin/improxy.saved"
+: > "$tmp/log"
+for action in check run; do
+    status=0
+    PATH="$tmp/bin" "$sh_bin" "$script" "$action" > "$tmp/check-output" 2>&1 || status=$?
+    test "$status" -eq 78
+    grep -qF 'improxy is missing or not executable' "$tmp/check-output"
+    test ! -s "$tmp/log"
+done
+mv "$tmp/bin/improxy.saved" "$tmp/bin/improxy"
+sh "$script" check
+test ! -s "$tmp/log"
+
+# Simulate the gateway's BusyBox-only DHCP without relying on workstation tools.
+mv "$tmp/bin/udhcpc" "$tmp/bin/udhcpc.saved"
+for tool in awk grep sed cmp seq; do
+    ln -s "$(command -v "$tool")" "$tmp/bin/$tool"
+done
+PATH="$tmp/bin" "$sh_bin" "$script" check | grep -qF 'busybox udhcpc'
+mv "$tmp/bin/udhcpc.saved" "$tmp/bin/udhcpc"
 
 # Original service and existing interface are protected by separate checks.
 touch "$tmp/old-active"
