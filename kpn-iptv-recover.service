@@ -1,0 +1,14 @@
+[Unit]
+Description=Restore the opted-in KPN IPTV service from the offline release cache
+RequiresMountsFor=/data/kpn-iptv
+Before=kpn-iptv.service
+ConditionPathExists=/data/kpn-iptv/install.sh
+
+[Service]
+Type=oneshot
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/bin/sh /data/kpn-iptv/install.sh --recover
+TimeoutStartSec=60s
+
+[Install]
+WantedBy=multi-user.target

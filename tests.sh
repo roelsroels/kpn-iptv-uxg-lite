@@ -6,6 +6,7 @@ trap 'rm -r "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 export RUNTIME_DIRECTORY=$tmp/run MOCK=$tmp
 export SOURCE_DIR=$(dirname "$script")
+export REAL_INSTALL=$(command -v install)
 installer=$SOURCE_DIR/install.sh
 mkdir "$RUNTIME_DIRECTORY" "$tmp/bin"
 
@@ -21,22 +22,39 @@ case "$tool:$*" in
     curl:*)
         while [ "$1" != -o ]; do shift; done
         case "$3" in
-            https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.1.0/kpn-iptv|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.1.0/kpn-iptv.service) ;;
+            https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.2.0/kpn-iptv|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.2.0/kpn-iptv.service|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.2.0/install.sh|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.2.0/kpn-iptv-recover.service) ;;
             *) exit 1 ;;
         esac
         payload=${3##*/}
         if [ "$payload" = kpn-iptv.service ] && [ -f "$MOCK/download-fails" ]; then exit 22; fi
         cp "$SOURCE_DIR/$payload" "$2" ;;
     'systemctl:list-units '*)
-        if [ -f "$MOCK/service-running" ]; then printf '%s\n' 'kpn-iptv.service loaded active running'; fi ;;
+        case "$*" in
+            *' udm-iptv.service') if [ -f "$MOCK/old-active" ]; then printf '%s\n' 'udm-iptv.service loaded active running'; fi ;;
+            *' kpn-iptv.service') if [ -f "$MOCK/service-running" ]; then printf '%s\n' 'kpn-iptv.service loaded active running'; fi ;;
+        esac ;;
+    'systemctl:list-unit-files '*)
+        if [ -f "$MOCK/old-enabled" ]; then printf '%s\n' 'udm-iptv.service enabled enabled'; fi ;;
+    'systemctl:is-enabled --quiet kpn-iptv.service') test -f "$MOCK/service-enabled" ;;
+    'systemctl:is-active --quiet kpn-iptv.service') test -f "$MOCK/service-running" ;;
+    'systemctl:is-enabled --quiet kpn-iptv-recover.service') test -f "$MOCK/recovery-enabled" ;;
+    'systemctl:enable kpn-iptv.service') touch "$MOCK/service-enabled" ;;
+    'systemctl:enable kpn-iptv-recover.service') touch "$MOCK/recovery-enabled" ;;
+    'systemctl:--no-block start kpn-iptv.service') : ;;
+    'systemctl:show '*) : ;;
     'systemctl:daemon-reload') : ;;
     'systemctl:is-active --quiet udm-iptv.service') test -f "$MOCK/old-active" ;;
-    'install:-m 0755 '*)
-        test "$4" = /usr/local/sbin/kpn-iptv
-        cmp -s "$3" "$SOURCE_DIR/kpn-iptv" ;;
-    'install:-m 0644 '*)
-        test "$4" = /etc/systemd/system/kpn-iptv.service
-        cmp -s "$3" "$SOURCE_DIR/kpn-iptv.service" ;;
+    findmnt:*) if [ -f "$MOCK/volatile-data" ]; then printf '%s\n' '/ overlay'; else printf '%s\n' '/test-persistent ext4'; fi ;;
+    stat:*) test -d "$3" && printf '%s\n' '0:700' ;;
+    journalctl:*) : ;;
+    install:*)
+        for target do :; done
+        case "$target" in
+            "$MOCK"/router/*) exec "$REAL_INSTALL" "$@" ;;
+            /usr/local/sbin/kpn-iptv) test "$2" = 0755 && cmp -s "$3" "$SOURCE_DIR/kpn-iptv" ;;
+            /etc/systemd/system/kpn-iptv.service) test "$2" = 0644 && cmp -s "$3" "$SOURCE_DIR/kpn-iptv.service" ;;
+            *) exit 1 ;;
+        esac ;;
     pgrep:*) exit 1 ;;
     'ip:-d -o link show dev iptv')
         test -f "$MOCK/link" || exit 1
@@ -50,6 +68,7 @@ case "$tool:$*" in
     'ip:link set dev iptv alias kpn-iptv:managed') touch "$MOCK/owned" ;;
     'ip:link delete dev iptv') rm -f "$MOCK/link" "$MOCK/owned" ;;
     'ip:-4 -o addr show dev br100 scope global') printf '%s\n' '1: br100 inet 192.0.2.1/24' ;;
+    'ip:-4 -o addr show dev iptv scope global') printf '%s\n' '7: iptv inet 10.252.0.9/16' ;;
     'ip:-4 route add '*) test ! -f "$MOCK/route-fails" ;;
     ip:*) : ;;
     'iptables:-w 5 -t nat -C '*) test -f "$MOCK/nat" ;;
@@ -66,7 +85,7 @@ case "$tool:$*" in
 esac
 MOCK_TOOL
 chmod u+x "$tmp/bin/mock"
-for tool in ip iptables systemctl pgrep udhcpc improxy busybox curl id uname install; do ln -s mock "$tmp/bin/$tool"; done
+for tool in ip iptables systemctl pgrep udhcpc improxy busybox curl id uname install findmnt stat journalctl; do ln -s mock "$tmp/bin/$tool"; done
 export PATH="$tmp/bin:$PATH"
 
 log_has() { grep -qF -- "$1" "$tmp/log"; }
@@ -187,3 +206,78 @@ test ! -e "$tmp/link"
 test ! -e "$tmp/nat"
 log_has 'ip link delete dev iptv'
 printf '%s\n' 'KPN IPTV mock tests passed'
+
+# Run the recovery path against a temporary, simulated router filesystem.
+router=$tmp/router
+mkdir -p "$router/bin" "$router/systemd" "$router/data"
+sed -e "s|^script_path=.*|script_path=$router/bin/kpn-iptv|" \
+    -e "s|^unit_path=.*|unit_path=$router/systemd/kpn-iptv.service|" \
+    -e "s|^recovery_unit=.*|recovery_unit=$router/systemd/kpn-iptv-recover.service|" \
+    -e "s|^data=.*|data=$router/data|" "$installer" > "$router/install.sh"
+cp "$script" "$router/bin/kpn-iptv"
+chmod u+x "$router/bin/kpn-iptv"
+cp "$SOURCE_DIR/kpn-iptv.service" "$router/systemd/kpn-iptv.service"
+
+: > "$tmp/log"
+sh "$router/install.sh" --help | grep -qF 'AFTER A FIRMWARE UPGRADE'
+test ! -s "$tmp/log"
+sh "$router/install.sh" --status | grep -qF 'Current boot logs'
+not_logged 'curl '
+not_logged 'install -m'
+not_logged 'systemctl enable'
+
+touch "$tmp/service-running" "$tmp/service-enabled" "$tmp/old-enabled"
+reject sh "$router/install.sh" --enable-recovery
+test ! -e "$router/data/kpn-iptv"
+rm "$tmp/old-enabled"
+touch "$tmp/volatile-data"
+reject sh "$router/install.sh" --enable-recovery
+test ! -e "$router/data/kpn-iptv"
+rm "$tmp/volatile-data"
+: > "$tmp/log"
+sh "$router/install.sh" --enable-recovery
+test -s "$router/data/kpn-iptv/SHA256SUMS"
+test -s "$router/systemd/kpn-iptv-recover.service"
+log_has 'systemctl enable kpn-iptv-recover.service'
+not_logged 'systemctl start'
+not_logged 'systemctl --no-block start'
+
+# A normal boot does not rewrite or restart an intact, running installation.
+: > "$tmp/log"
+sh "$router/install.sh" --recover
+not_logged 'curl '
+not_logged 'install -m'
+not_logged 'systemctl daemon-reload'
+not_logged 'systemctl --no-block start'
+
+# Simulate firmware removing the installed script, units and enable symlinks.
+rm "$router/bin/kpn-iptv" "$router/systemd/kpn-iptv.service" \
+    "$router/systemd/kpn-iptv-recover.service" "$tmp/service-running" \
+    "$tmp/service-enabled" "$tmp/recovery-enabled"
+: > "$tmp/log"
+sh "$router/install.sh" --recover
+cmp "$script" "$router/bin/kpn-iptv"
+cmp "$SOURCE_DIR/kpn-iptv.service" "$router/systemd/kpn-iptv.service"
+cmp "$SOURCE_DIR/kpn-iptv-recover.service" "$router/systemd/kpn-iptv-recover.service"
+log_has 'systemctl --no-block start kpn-iptv.service'
+not_logged 'curl '
+
+# Damaged cache or re-enabled legacy service must fail without changing files.
+: > "$tmp/log"
+touch "$tmp/old-enabled"
+reject sh "$router/install.sh" --recover
+rm "$tmp/old-enabled"
+printf '%s\n' '# local edit' >> "$router/bin/kpn-iptv"
+reject sh "$router/install.sh" --recover
+grep -qF '# local edit' "$router/bin/kpn-iptv"
+cp "$script" "$router/bin/kpn-iptv"
+ln -s "$(command -v sha256sum)" "$tmp/bin/sha256sum"
+mv "$tmp/bin/improxy" "$tmp/bin/improxy.saved"
+if PATH="$tmp/bin" "$sh_bin" "$router/install.sh" --recover > "$tmp/restore-output" 2>&1; then exit 1; fi
+grep -qF 'improxy is missing or not executable' "$tmp/restore-output"
+mv "$tmp/bin/improxy.saved" "$tmp/bin/improxy"
+printf '%s\n' '# damaged' >> "$router/data/kpn-iptv/kpn-iptv"
+reject sh "$router/install.sh" --recover
+not_logged 'install -m'
+not_logged 'systemctl --no-block start'
+printf '%s\n' 'KPN IPTV offline recovery mock tests passed'
