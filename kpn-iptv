@@ -98,7 +98,7 @@ check_requirements() {
         printf '%s\n' 'kpn-iptv: improxy is missing or not executable. Restore it for this UXG-Lite firmware, then rerun kpn-iptv check.' >&2
         exit 78
     fi
-    for dependency in ip iptables systemctl pgrep awk grep sed cmp seq; do
+    for dependency in ip iptables pgrep awk grep sed cmp seq; do
         command -v "$dependency" >/dev/null || fail "missing $dependency"
     done
     if dhcp_bin=$(command -v udhcpc); then
@@ -116,9 +116,8 @@ run() {
     set -- "$dhcp_bin"
     if [ -n "$dhcp_applet" ]; then set -- "$@" "$dhcp_applet"; fi
 
-    if systemctl is-active --quiet udm-iptv.service || pgrep -x improxy >/dev/null || \
-        pgrep -x igmpproxy >/dev/null; then
-        fail 'stop the old IPTV service and any other IGMP proxy first'
+    if pgrep -x improxy >/dev/null || pgrep -x igmpproxy >/dev/null; then
+        fail 'another IGMP proxy is running; stop it before starting KPN IPTV'
     fi
     if ip link show dev "$iptv" >/dev/null 2>&1; then
         fail 'iptv already exists; use the documented reboot cutover, not manual interface deletion'

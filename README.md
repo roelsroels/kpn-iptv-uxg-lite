@@ -1,23 +1,23 @@
 # KPN multicast IPTV on the UXG-Lite
 
-A single-purpose alternative to [Fabian Mastenbroek’s udm-iptv](https://github.com/fabianishere/udm-iptv). It uses tools already on the gateway, without provider profiles or package changes. It is written for this setup and is not a general-purpose replacement.
+A standalone service for KPN multicast IPTV on a UniFi UXG-Lite. It uses tools already supplied by the gateway firmware. It does not install packages and is not intended for other providers or network layouts.
 
 - KPN IPTV: `eth1` → WAN VLAN `4` (`iptv`) → `improxy` → `br100` (local VLAN `100`).
-- IPTV DHCP sends `IPTV_RG` (option 60) and requests classless routes (option 121). It ignores any offered default route and DNS. It adds one masquerade rule, matching only traffic routed out of `iptv`, equivalent to the current `0.0.0.0/0` rule.
-- The proxy uses IPv4 IGMPv3, with quickleave **enabled** as in the existing configuration. The script does not change WAN VLAN 6, UniFi firewall policies, port profiles, or switch snooping settings.
+- IPTV DHCP sends `IPTV_RG` (option 60) and requests classless routes (option 121). It ignores any offered default route and DNS. It adds one masquerade rule matching only traffic routed out of `iptv`.
+- The proxy uses IPv4 IGMPv3 with quickleave enabled. The script does not change WAN VLAN 6, UniFi firewall policies, port profiles, or switch snooping settings.
 - No parallel proxies: leave UniFi’s native IPTV proxy off while using this service. The script refuses to replace a pre-existing `iptv` interface. It marks the one it creates and removes only that interface and its own tagged NAT rule on stop.
 
 ## Trial installation
 
-The files have been tested against simulated router commands, not deployed on a live UXG-Lite. Trial during a maintenance window with local access and keep the original package installed. If a custom boot hook starts or reinstalls `udm-iptv`, disable that hook for the trial too.
+Trial during a maintenance window with local access. Stop and disable any other service or boot hook that manages IPTV on the gateway. Leave UniFi’s built-in IPTV proxy off while this service is in use.
 
 Run this one-liner **as root on the UXG-Lite**, not on your workstation. The URL pins the installer and both installed files to the same release:
 
 ```sh
-installer="$(curl -fsSL https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.2.1/install.sh)" && sh -c "$installer"
+installer="$(curl -fsSL https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.0/install.sh)" && sh -c "$installer"
 ```
 
-The installer checks for `eth1`, `br100`, `improxy`, and the DHCP client before installing anything. It stages the script and systemd unit, then prints the full CLI runbook. It leaves both services' running and boot states unchanged and refuses to overwrite modified files. To inspect before running, download [the pinned installer](https://github.com/roelsroels/kpn-iptv-uxg-lite/blob/v0.2.1/install.sh) first and run `sh install.sh` after review. Use `sh install.sh --help` for the runbook or `sh install.sh --status` for read-only diagnostics. If using the one-liner, pass options as `sh -c "$installer" -- --status` in the same shell.
+The installer checks for `eth1`, `br100`, `improxy`, and the DHCP client before installing anything. It stages the script and systemd unit, then prints the CLI runbook. It does not start, stop, or enable any service and refuses to overwrite differing files. To inspect before running, download [the pinned installer](https://github.com/roelsroels/kpn-iptv-uxg-lite/blob/v0.3.0/install.sh) first and run `sh install.sh` after review. Use `sh install.sh --help` for the runbook or `sh install.sh --status` for read-only diagnostics. If using the one-liner, pass options as `sh -c "$installer" -- --status` in the same shell.
 
 <details>
 <summary>Manual copy, without the installer</summary>
@@ -33,7 +33,7 @@ sh ./kpn-iptv check &&
 
 </details>
 
-Only if the check passes and you're ready for the outage, run `systemctl disable udm-iptv.service && reboot`. The reboot clears any old runtime `iptv` interface or routes. Neither TV service starts automatically on this trial boot. Reconnect, then:
+Once the installer passes, check `ip link show dev iptv` before starting the service. If another IPTV setup left that interface behind after stopping, reboot during your maintenance window to clear it. Otherwise no reboot is needed. Start and check the service:
 
 ```sh
 systemctl start kpn-iptv.service
@@ -54,12 +54,12 @@ If the trial passes, run `systemctl enable kpn-iptv.service`. Check service star
 Once live multicast has been tested and `kpn-iptv.service` is running and enabled, opt in from the gateway's root shell:
 
 ```sh
-installer="$(curl -fsSL https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.2.1/install.sh)" && sh -c "$installer" -- --enable-recovery
+installer="$(curl -fsSL https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.0/install.sh)" && sh -c "$installer" -- --enable-recovery
 ```
 
-This release keeps the same IPTV script and main unit as v0.1.0 and v0.2.0. The installer checks that Fabian’s service is stopped and not enabled, the installed IPTV files match the release, and `/persistent` is a dedicated, writable ext4 mount. It saves checksummed working files under `/persistent/kpn-iptv` and enables a separate recovery boot unit without restarting IPTV.
+The installer checks that the installed IPTV files match the release and `/persistent` is a dedicated, writable ext4 mount. It saves checksummed working files under `/persistent/kpn-iptv` and enables the separate recovery boot unit without restarting IPTV.
 
-On the UXG-Lite 6.0.19 image, `/persistent` is the separate partition UniFi also uses for package recovery. `/data` can just be a directory on the root overlay. If v0.2.0 declined recovery because of `/data`, use the v0.2.1 command above; the failed check made no changes. If you previously enabled a v0.2.0 recovery unit, disable it and back up its unit file before switching paths. The installer won't overwrite it.
+On the UXG-Lite 6.0.19 image, `/persistent` is the separate partition UniFi also uses for package recovery. `/data` can just be a directory on the root overlay.
 
 To verify the mount yourself: `findmnt --mountpoint /persistent -o TARGET,SOURCE,FSTYPE,OPTIONS`.
 
@@ -76,15 +76,16 @@ sh /persistent/kpn-iptv/install.sh --status
 - **Cache gone too:** rerun the pinned installer and repeat the trial checks and recovery opt-in.
 - **`improxy` missing:** the service and recovery stop with an error. Check the new firmware rather than installing a different proxy automatically.
 
-## Roll back
+## Stop or update an existing installation
 
 ```sh
 systemctl disable --now kpn-iptv-recover.service  # only if opted in
 systemctl disable --now kpn-iptv.service
-systemctl enable --now udm-iptv.service
 ```
 
-Restore any original boot hook you paused for testing. The original package and `/etc/udm-iptv.conf` were not changed by this installation.
+Stopping the service interrupts live TV. Disable the recovery unit first so it won’t start IPTV again on the next boot.
+
+To update to a different release, back up the working files first. With both units stopped, move `/usr/local/sbin/kpn-iptv`, `/etc/systemd/system/kpn-iptv.service`, and (if present) `/etc/systemd/system/kpn-iptv-recover.service` and `/persistent/kpn-iptv` into that backup. Keep the filenames and note their original locations. Run the pinned installer for the new release, start the service, test live multicast, then re-enable boot and optional recovery. To roll back, stop both units, restore the saved files to their original locations, run `systemctl daemon-reload`, and re-enable the units that were enabled before.
 
 ## Local checks
 

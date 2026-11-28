@@ -2,7 +2,7 @@
 # Stage the versioned KPN IPTV files. Cutover is a separate manual step.
 set -eu
 
-version=v0.2.1
+version=v0.3.0
 base_url=https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/$version
 script_path=/usr/local/sbin/kpn-iptv
 unit_path=/etc/systemd/system/kpn-iptv.service
@@ -29,9 +29,9 @@ guide() {
         '  From the curl one-liner, pass options with: sh -c "$installer" -- --status' \
         '' \
         'FIRST CUTOVER (skip if kpn-iptv is already working):' \
-        '  Keep Fabian’s package installed and pause any custom boot hook that restarts it.' \
-        '  When a brief outage is OK: systemctl disable udm-iptv.service && reboot' \
-        '  After reconnecting: systemctl start kpn-iptv.service' \
+        '  Stop and disable other IPTV proxies and their boot hooks, including UniFi IPTV.' \
+        '  If an unmanaged iptv interface remains, reboot during a maintenance window.' \
+        '  Start: systemctl start kpn-iptv.service' \
         '  Check the lease and routes with --status. Tune both boxes to the same live channel,' \
         '  switch one box to another channel, and check the other keeps playing.' \
         '  When the trial passes: systemctl enable kpn-iptv.service' \
@@ -44,11 +44,10 @@ guide() {
         '  If the cache was lost too, rerun the pinned curl installer and repeat the checks.' \
         '  If improxy is missing, stop and check the firmware; no substitute is installed.' \
         '' \
-        'ROLL BACK TO FABIAN (will interrupt live TV):' \
+        'STOP KPN IPTV (will interrupt live TV):' \
         '  If installed: systemctl disable --now kpn-iptv-recover.service' \
         '  systemctl disable --now kpn-iptv.service' \
-        '  systemctl enable --now udm-iptv.service' \
-        '  Restore any original boot hook you paused.'
+        '  To roll back an update, restore your saved KPN IPTV files and recovery cache.'
 }
 
 status() {
@@ -60,7 +59,7 @@ status() {
     fi
     if [ -x "$script_path" ]; then "$script_path" check || :; else printf '%s\n' 'KPN IPTV script is not installed.'; fi
     systemctl show --no-pager -p Id -p LoadState -p ActiveState -p UnitFileState -p NRestarts \
-        kpn-iptv.service kpn-iptv-recover.service udm-iptv.service || :
+        kpn-iptv.service kpn-iptv-recover.service || :
     printf '%s\n' '--- WAN VLAN 4 address and routes ---'
     ip -4 addr show dev iptv || :
     ip -4 route show dev iptv || :
@@ -123,11 +122,15 @@ stage_files() {
     fi
 }
 
-check_legacy() {
-    assert_stopped udm-iptv.service
-    legacy=$(systemctl list-unit-files --no-legend --no-pager udm-iptv.service) || fail 'could not check Fabian’s boot service'
-    legacy_state=$(printf '%s\n' "$legacy" | awk '$1 == "udm-iptv.service" {print $2}')
-    case $legacy_state in ''|disabled|masked) ;; *) fail "Fabian’s service is $legacy_state; disable it before using recovery" ;; esac
+assert_iptv_available() {
+    # The installed service already owns these resources if it is running.
+    if systemctl is-active --quiet kpn-iptv.service; then return; fi
+    if pgrep -x improxy >/dev/null || pgrep -x igmpproxy >/dev/null; then
+        fail 'another IGMP proxy is running; recovery will not take over'
+    fi
+    if ip link show dev iptv >/dev/null 2>&1; then
+        fail 'iptv already exists; recovery will not replace an existing interface'
+    fi
 }
 
 check_cache_path() {
@@ -144,7 +147,6 @@ check_cache_path() {
 }
 
 enable_recovery() {
-    check_legacy
     check_cache_path
     systemctl is-enabled --quiet kpn-iptv.service && systemctl is-active --quiet kpn-iptv.service || fail 'after testing live TV, enable the running kpn-iptv.service before opting in'
     [ -n "$(ip -4 -o addr show dev iptv scope global)" ] || fail 'no IPv4 lease on iptv; finish the live trial before opting in'
@@ -175,7 +177,7 @@ recover() {
         [ -f "$cache/$item" ] && [ ! -L "$cache/$item" ] || fail "missing or invalid cached file: $item"
     done
     (cd "$cache" && sha256sum -c SHA256SUMS) || fail 'cached files did not match their checksums'
-    check_legacy
+    assert_iptv_available
     check_target "$cache/kpn-iptv-recover.service" "$recovery_unit"
     stage_files "$cache"
     if [ ! -e "$recovery_unit" ]; then

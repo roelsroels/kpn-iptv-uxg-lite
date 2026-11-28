@@ -22,19 +22,14 @@ case "$tool:$*" in
     curl:*)
         while [ "$1" != -o ]; do shift; done
         case "$3" in
-            https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.2.1/kpn-iptv|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.2.1/kpn-iptv.service|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.2.1/install.sh|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.2.1/kpn-iptv-recover.service) ;;
+            https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.0/kpn-iptv|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.0/kpn-iptv.service|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.0/install.sh|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.0/kpn-iptv-recover.service) ;;
             *) exit 1 ;;
         esac
         payload=${3##*/}
         if [ "$payload" = kpn-iptv.service ] && [ -f "$MOCK/download-fails" ]; then exit 22; fi
         cp "$SOURCE_DIR/$payload" "$2" ;;
-    'systemctl:list-units '*)
-        case "$*" in
-            *' udm-iptv.service') if [ -f "$MOCK/old-active" ]; then printf '%s\n' 'udm-iptv.service loaded active running'; fi ;;
-            *' kpn-iptv.service') if [ -f "$MOCK/service-running" ]; then printf '%s\n' 'kpn-iptv.service loaded active running'; fi ;;
-        esac ;;
-    'systemctl:list-unit-files '*)
-        if [ -f "$MOCK/old-enabled" ]; then printf '%s\n' 'udm-iptv.service enabled enabled'; fi ;;
+    'systemctl:list-units '*' kpn-iptv.service')
+        if [ -f "$MOCK/service-running" ]; then printf '%s\n' 'kpn-iptv.service loaded active running'; fi ;;
     'systemctl:is-enabled --quiet kpn-iptv.service') test -f "$MOCK/service-enabled" ;;
     'systemctl:is-active --quiet kpn-iptv.service') test -f "$MOCK/service-running" ;;
     'systemctl:is-enabled --quiet kpn-iptv-recover.service') test -f "$MOCK/recovery-enabled" ;;
@@ -43,7 +38,6 @@ case "$tool:$*" in
     'systemctl:--no-block start kpn-iptv.service') : ;;
     'systemctl:show '*) : ;;
     'systemctl:daemon-reload') : ;;
-    'systemctl:is-active --quiet udm-iptv.service') test -f "$MOCK/old-active" ;;
     'findmnt:-nr --mountpoint '*)
         test "$3" = "$MOCK/router/persistent"
         test "$4" = -o && test "$5" = FSTYPE,OPTIONS
@@ -60,7 +54,7 @@ case "$tool:$*" in
             /etc/systemd/system/kpn-iptv.service) test "$2" = 0644 && cmp -s "$3" "$SOURCE_DIR/kpn-iptv.service" ;;
             *) exit 1 ;;
         esac ;;
-    pgrep:*) exit 1 ;;
+    'pgrep:-x improxy'|'pgrep:-x igmpproxy') test -f "$MOCK/$2-running" ;;
     'ip:-d -o link show dev iptv')
         test -f "$MOCK/link" || exit 1
         if test -f "$MOCK/owned"; then
@@ -147,11 +141,13 @@ log_has 'systemctl daemon-reload'
 for action in start stop restart enable disable; do not_logged "systemctl $action"; done
 not_logged 'ip link add'
 
-# Original service and existing interface are protected by separate checks.
-touch "$tmp/old-active"
-reject sh "$script" run
-not_logged 'ip link add'
-rm "$tmp/old-active"
+# Existing proxies and interfaces are protected by separate checks.
+for proxy in improxy igmpproxy; do
+    touch "$tmp/$proxy-running"
+    reject sh "$script" run
+    not_logged 'ip link add'
+    rm "$tmp/$proxy-running"
+done
 touch "$tmp/link"
 : > "$tmp/log"
 reject sh "$script" run
@@ -234,10 +230,10 @@ not_logged 'curl '
 not_logged 'install -m'
 not_logged 'systemctl enable'
 
-touch "$tmp/service-running" "$tmp/service-enabled" "$tmp/old-enabled"
+touch "$tmp/service-enabled"
 reject sh "$router/install.sh" --enable-recovery
 test ! -e "$cache"
-rm "$tmp/old-enabled"
+touch "$tmp/service-running"
 touch "$tmp/missing-mount"
 reject sh "$router/install.sh" --enable-recovery
 test ! -e "$cache"
@@ -274,11 +270,15 @@ cmp "$SOURCE_DIR/kpn-iptv-recover.service" "$router/systemd/kpn-iptv-recover.ser
 log_has 'systemctl --no-block start kpn-iptv.service'
 not_logged 'curl '
 
-# Damaged cache or re-enabled legacy service must fail without changing files.
+# A conflicting proxy, unmanaged interface, or damaged cache must fail without changing files.
 : > "$tmp/log"
-touch "$tmp/old-enabled"
+touch "$tmp/improxy-running"
 reject sh "$router/install.sh" --recover
-rm "$tmp/old-enabled"
+rm "$tmp/improxy-running"
+touch "$tmp/link"
+reject sh "$router/install.sh" --recover
+not_logged 'ip link delete'
+rm "$tmp/link"
 printf '%s\n' '# local edit' >> "$router/bin/kpn-iptv"
 reject sh "$router/install.sh" --recover
 grep -qF '# local edit' "$router/bin/kpn-iptv"

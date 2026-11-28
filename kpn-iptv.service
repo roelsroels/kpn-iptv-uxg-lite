@@ -1,6 +1,6 @@
 [Unit]
 Description=KPN multicast IPTV (UXG-Lite, WAN VLAN 4 to LAN VLAN 100)
-After=network-online.target udm-iptv.service
+After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=300
 StartLimitBurst=3
