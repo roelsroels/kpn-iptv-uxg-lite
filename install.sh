@@ -2,15 +2,19 @@
 # Stage the versioned KPN IPTV files. Cutover is a separate manual step.
 set -eu
 
-version=v0.3.0
+version=v0.3.1
+repository=https://github.com/roelsroels/kpn-iptv-uxg-lite
 base_url=https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/$version
 script_path=/usr/local/sbin/kpn-iptv
 unit_path=/etc/systemd/system/kpn-iptv.service
 recovery_unit=/etc/systemd/system/kpn-iptv-recover.service
 persistent=/persistent
 cache=$persistent/kpn-iptv
+lease_path=/run/kpn-iptv/lease
+cache_files='kpn-iptv kpn-iptv.service install.sh kpn-iptv-recover.service SHA256SUMS'
 
 fail() { printf 'kpn-iptv installer: %s\n' "$*" >&2; exit 1; }
+title() { printf 'KPN IPTV %s | %s\n' "$version" "$repository"; }
 
 cleanup() {
     rm -f "$stage/kpn-iptv" "$stage/kpn-iptv.service" "$stage/install.sh" \
@@ -19,9 +23,12 @@ cleanup() {
 }
 
 guide() {
+    title
     printf '%s\n' \
-        "KPN IPTV $version | UXG-Lite | WAN VLAN 4 -> br100" \
+        '  UXG-Lite | WAN VLAN 4 -> br100' \
         '  (no option)       Check prerequisites and stage files. No outage.' \
+        '  --upgrade         Upgrade the running service. Briefly interrupts live TV.' \
+        '  --rollback PATH   Restore the backup printed by --upgrade. Interrupts live TV.' \
         '  --status          Read-only diagnostics: services, lease, multicast and logs.' \
         '  --enable-recovery Opt in after a successful trial. Cache the working release offline.' \
         '  --recover         Restore missing files from the opted-in cache and start IPTV.' \
@@ -37,6 +44,11 @@ guide() {
         '  When the trial passes: systemctl enable kpn-iptv.service' \
         '  If DHCP never gets a lease after retries, use --status and roll back if needed.' \
         '' \
+        'UPGRADE KPN IPTV (when a brief TV interruption is OK):' \
+        '  Fetch the new release’s installer, then run: sh -c "$installer" -- --upgrade' \
+        '  It backs up the working files and cache, restarts IPTV, and checks the lease.' \
+        '  If startup fails, it tries to restore the backup automatically.' \
+        '' \
         'AFTER A FIRMWARE UPGRADE:' \
         '  If recovery was enabled and its boot unit survived, missing files are restored offline.' \
         '  Check: journalctl -b -u kpn-iptv-recover.service -u kpn-iptv.service --no-pager -n 60' \
@@ -47,11 +59,12 @@ guide() {
         'STOP KPN IPTV (will interrupt live TV):' \
         '  If installed: systemctl disable --now kpn-iptv-recover.service' \
         '  systemctl disable --now kpn-iptv.service' \
-        '  To roll back an update, restore your saved KPN IPTV files and recovery cache.'
+        '  To roll back an update, use the --rollback command the upgrade printed.'
 }
 
 status() {
-    printf '%s\n' "KPN IPTV $version | diagnostics (read-only)"
+    title
+    printf '%s\n' 'Diagnostics (read-only)'
     printf 'improxy: %s\n' "$(command -v improxy || printf 'missing')"
     if command -v findmnt >/dev/null; then
         printf '%s\n' '--- Recovery partition ---'
@@ -196,16 +209,160 @@ recover() {
     fi
 }
 
+file_required() {
+    [ -f "$1" ] && [ ! -L "$1" ] || fail "expected a regular file: $1"
+}
+
+lock_maintenance() {
+    command -v flock >/dev/null || fail 'flock is required for upgrades and rollbacks'
+    umask 077
+    [ ! -L "$persistent/.kpn-iptv-maintenance.lock" ] || fail 'refusing a symbolic link for the maintenance lock'
+    exec 9>>"$persistent/.kpn-iptv-maintenance.lock"
+    flock -n 9 || fail 'another KPN IPTV maintenance command is running'
+}
+
+validate_installed() {
+    file_required "$script_path"
+    file_required "$unit_path"
+    if [ -e "$recovery_unit" ] || [ -L "$recovery_unit" ]; then file_required "$recovery_unit"; fi
+    if [ -d "$cache" ]; then
+        for item in $cache_files; do file_required "$cache/$item"; done
+    elif systemctl is-enabled --quiet kpn-iptv-recover.service; then
+        fail 'recovery is enabled but its cache is missing; repair it before upgrading'
+    fi
+}
+
+iptv_ready() {
+    systemctl is-active --quiet kpn-iptv.service && [ -s "$lease_path" ] && \
+        [ -n "$(ip -4 -o addr show dev iptv scope global 2>/dev/null)" ] && \
+        pgrep -x improxy >/dev/null
+}
+
+wait_for_iptv() {
+    elapsed=0
+    while [ "$elapsed" -lt 90 ]; do
+        if iptv_ready; then return 0; fi
+        case $elapsed in 0|20|40|60|80) printf '%s\n' 'Waiting for the KPN DHCP lease and IGMP proxy…' ;; esac
+        sleep 2
+        elapsed=$((elapsed + 2))
+    done
+    journalctl -b -u kpn-iptv.service --no-pager -n 25 >&2 || :
+    return 1
+}
+
+# Called in conditionals: propagate every failed write or service operation.
+switch_release() {
+    if [ -f "$recovery_unit" ]; then systemctl stop kpn-iptv-recover.service || return 1; fi
+    systemctl stop kpn-iptv.service || return 1
+    install -m 0755 "$1/kpn-iptv" "$script_path" || return 1
+    install -m 0644 "$1/kpn-iptv.service" "$unit_path" || return 1
+    if [ -d "$cache" ]; then
+        for item in $cache_files; do install -m 0600 "$2/$item" "$cache/$item" || return 1; done
+    fi
+    systemctl daemon-reload || return 1
+    systemctl reset-failed kpn-iptv.service || :
+    systemctl start kpn-iptv.service || return 1
+    wait_for_iptv
+}
+
+upgrade_exit() {
+    outcome=$?
+    trap - EXIT
+    trap '' HUP INT TERM
+    printf '\nUpgrade did not finish. Restoring the saved files from %s.\n' "$backup" >&2
+    if switch_release "$backup" "$backup/cache"; then
+        printf '%s\n' 'Previous IPTV service restored.' >&2
+    else
+        printf '%s\n' "Automatic rollback could not verify startup. The backup is intact: $backup" >&2
+    fi
+    cleanup
+    [ "$outcome" -ne 0 ] || outcome=1
+    exit "$outcome"
+}
+
+upgrade() {
+    check_cache_path
+    lock_maintenance
+    validate_installed
+    iptv_ready || fail 'start and verify the installed IPTV service before upgrading'
+    if [ -d "$cache" ]; then
+        (cd "$cache" && sha256sum -c SHA256SUMS) || fail 'repair the existing recovery cache before upgrading'
+    fi
+    download kpn-iptv kpn-iptv.service install.sh kpn-iptv-recover.service
+    sh -n "$stage/install.sh"
+    sh -n "$stage/kpn-iptv"
+    sh "$stage/kpn-iptv" check
+    check_target "$stage/kpn-iptv-recover.service" "$recovery_unit"
+    (cd "$stage" && sha256sum kpn-iptv kpn-iptv.service install.sh kpn-iptv-recover.service) > "$stage/SHA256SUMS"
+
+    matching=true
+    cmp -s "$stage/kpn-iptv" "$script_path" && cmp -s "$stage/kpn-iptv.service" "$unit_path" || matching=false
+    if [ -d "$cache" ]; then
+        for item in $cache_files; do cmp -s "$stage/$item" "$cache/$item" || matching=false; done
+    fi
+    if [ "$matching" = true ]; then printf '%s\n' 'Already up to date; nothing restarted.'; return; fi
+
+    backup=$(mktemp -d "$persistent/kpn-iptv-backup.XXXXXXXX")
+    cp -p "$script_path" "$backup/kpn-iptv"
+    cp -p "$unit_path" "$backup/kpn-iptv.service"
+    install -m 0600 "$stage/install.sh" "$backup/install.sh"
+    if [ -d "$cache" ]; then
+        install -d -m 0700 "$backup/cache"
+        for item in $cache_files; do cp -p "$cache/$item" "$backup/cache/$item"; done
+    fi
+    printf '%s\n' "Backup saved: $backup" \
+        "Offline rollback: sh $backup/install.sh --rollback $backup" \
+        'Restarting IPTV now. Live TV will pause briefly.'
+    trap upgrade_exit EXIT
+    if ! switch_release "$stage" "$stage"; then fail 'new release did not become ready'; fi
+    trap cleanup EXIT
+    printf '%s\n' "Updated to $version. DHCP and IGMP are ready; verify a live multicast channel." \
+        'Boot enablement was not changed.'
+}
+
+rollback() {
+    check_cache_path
+    lock_maintenance
+    validate_installed
+    suffix=${1#"$persistent/kpn-iptv-backup."}
+    [ "$suffix" != "$1" ] || fail "use a backup path printed by --upgrade under $persistent"
+    case $suffix in ''|*[!a-zA-Z0-9]*) fail 'invalid backup directory name' ;; esac
+    [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -c '%u:%a' "$1")" = 0:700 ] || fail 'backup must be a root-owned directory with mode 0700'
+    file_required "$1/kpn-iptv"
+    file_required "$1/kpn-iptv.service"
+    sh -n "$1/kpn-iptv"
+    sh "$1/kpn-iptv" check
+    if [ -d "$cache" ]; then
+        [ ! -L "$1/cache" ] || fail 'invalid saved cache directory'
+        for item in $cache_files; do file_required "$1/cache/$item"; done
+        (cd "$1/cache" && sha256sum -c SHA256SUMS) || fail 'saved cache is damaged'
+    elif [ -e "$1/cache" ]; then
+        fail 'recovery cache layout differs from the backup; restore it manually'
+    fi
+    printf '%s\n' 'Restoring the saved IPTV files. Live TV will pause briefly.'
+    switch_release "$1" "$1/cache" || fail 'rollback could not verify startup; backup retained'
+    printf '%s\n' 'Previous IPTV service restored; verify a live multicast channel.'
+}
+
 main() {
+    if [ "${1:-}" = --rollback ]; then
+        [ "$#" -eq 2 ] || fail 'use --rollback PATH with a backup printed by --upgrade'
+        check_device
+        title
+        rollback "$2"
+        return
+    fi
     [ "$#" -le 1 ] || fail 'use --help for options'
     case ${1:-} in
         --help|-h) guide; return ;;
         --status) status; return ;;
-        ''|--enable-recovery|--recover) ;;
+        ''|--enable-recovery|--recover|--upgrade) ;;
         *) fail 'unknown option; use --help' ;;
     esac
     check_device
+    title
     case ${1:-} in
+        --upgrade) upgrade ;;
         --enable-recovery) enable_recovery ;;
         --recover) recover ;;
         '')

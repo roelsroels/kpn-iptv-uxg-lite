@@ -22,7 +22,7 @@ case "$tool:$*" in
     curl:*)
         while [ "$1" != -o ]; do shift; done
         case "$3" in
-            https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.0/kpn-iptv|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.0/kpn-iptv.service|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.0/install.sh|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.0/kpn-iptv-recover.service) ;;
+            https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.1/kpn-iptv|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.1/kpn-iptv.service|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.1/install.sh|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.1/kpn-iptv-recover.service) ;;
             *) exit 1 ;;
         esac
         payload=${3##*/}
@@ -36,6 +36,15 @@ case "$tool:$*" in
     'systemctl:enable kpn-iptv.service') touch "$MOCK/service-enabled" ;;
     'systemctl:enable kpn-iptv-recover.service') touch "$MOCK/recovery-enabled" ;;
     'systemctl:--no-block start kpn-iptv.service') : ;;
+    'systemctl:stop kpn-iptv-recover.service') : ;;
+    'systemctl:stop kpn-iptv.service') rm -f "$MOCK/service-running" "$MOCK/improxy-running" "$MOCK/router/lease" ;;
+    'systemctl:reset-failed kpn-iptv.service') : ;;
+    'systemctl:start kpn-iptv.service')
+        touch "$MOCK/service-running"
+        if [ ! -f "$MOCK/reject-new-start" ] || grep -qF '# previous version fixture' "$MOCK/router/bin/kpn-iptv"; then
+            touch "$MOCK/improxy-running"
+            printf '%s\n' '10.252.0.9/16' > "$MOCK/router/lease"
+        fi ;;
     'systemctl:show '*) : ;;
     'systemctl:daemon-reload') : ;;
     'findmnt:-nr --mountpoint '*)
@@ -74,6 +83,8 @@ case "$tool:$*" in
     'iptables:-w 5 -t nat -A '*) touch "$MOCK/nat" ;;
     'iptables:-w 5 -t nat -D '*) rm -f "$MOCK/nat" ;;
     'busybox:--list') printf '%s\n' ash udhcpc ;;
+    'flock:-n 9') test ! -f "$MOCK/locked" ;;
+    'sleep:2') : ;;
     udhcpc:*)
         while [ "$1" != -s ]; do shift; done
         interface=iptv ip=10.252.0.9 mask=16 staticroutes='10.0.0.0/8 10.252.0.1' \
@@ -214,6 +225,7 @@ mkdir -p "$router/bin" "$router/systemd" "$router/persistent"
 sed -e "s|^script_path=.*|script_path=$router/bin/kpn-iptv|" \
     -e "s|^unit_path=.*|unit_path=$router/systemd/kpn-iptv.service|" \
     -e "s|^recovery_unit=.*|recovery_unit=$router/systemd/kpn-iptv-recover.service|" \
+    -e "s|^lease_path=.*|lease_path=$router/lease|" \
     -e "s|^persistent=.*|persistent=$router/persistent|" "$installer" > "$router/install.sh"
 cache=$router/persistent/kpn-iptv
 grep -qx 'RequiresMountsFor=/persistent/kpn-iptv' "$SOURCE_DIR/kpn-iptv-recover.service"
@@ -223,7 +235,9 @@ chmod u+x "$router/bin/kpn-iptv"
 cp "$SOURCE_DIR/kpn-iptv.service" "$router/systemd/kpn-iptv.service"
 
 : > "$tmp/log"
-sh "$router/install.sh" --help | grep -qF 'AFTER A FIRMWARE UPGRADE'
+sh "$router/install.sh" --help > "$tmp/help-output"
+grep -qxF 'KPN IPTV v0.3.1 | https://github.com/roelsroels/kpn-iptv-uxg-lite' "$tmp/help-output"
+grep -qF 'AFTER A FIRMWARE UPGRADE' "$tmp/help-output"
 test ! -s "$tmp/log"
 sh "$router/install.sh" --status | grep -qF 'Current boot logs'
 not_logged 'curl '
@@ -293,3 +307,53 @@ reject sh "$router/install.sh" --recover
 not_logged 'install -m'
 not_logged 'systemctl --no-block start'
 printf '%s\n' 'KPN IPTV offline recovery mock tests passed'
+
+# A running previous release and its matching offline cache.
+for tool in flock sleep; do ln -s mock "$tmp/bin/$tool"; done
+cp "$script" "$router/bin/kpn-iptv"
+printf '%s\n' '# previous version fixture' >> "$router/bin/kpn-iptv"
+cp "$router/bin/kpn-iptv" "$cache/kpn-iptv"
+(cd "$cache" && sha256sum kpn-iptv kpn-iptv.service install.sh kpn-iptv-recover.service > SHA256SUMS)
+cp "$cache/SHA256SUMS" "$tmp/previous-checksums"
+systemctl start kpn-iptv.service
+
+: > "$tmp/log"
+touch "$tmp/locked"
+reject sh "$router/install.sh" --upgrade
+rm "$tmp/locked"
+touch "$tmp/download-fails"
+reject sh "$router/install.sh" --upgrade
+rm "$tmp/download-fails"
+not_logged 'systemctl stop'
+grep -qF '# previous version fixture' "$router/bin/kpn-iptv"
+
+# A failed new startup automatically restores the program and matching cache.
+: > "$tmp/log"
+touch "$tmp/reject-new-start"
+reject sh "$router/install.sh" --upgrade
+rm "$tmp/reject-new-start"
+grep -qF '# previous version fixture' "$router/bin/kpn-iptv"
+cmp "$tmp/previous-checksums" "$cache/SHA256SUMS"
+test -s "$router/lease"
+test -f "$tmp/service-enabled" && test -f "$tmp/recovery-enabled"
+not_logged 'systemctl disable'
+
+: > "$tmp/log"
+sh "$router/install.sh" --upgrade > "$tmp/upgrade-output"
+cat "$tmp/upgrade-output"
+cmp "$script" "$router/bin/kpn-iptv"
+cmp "$script" "$cache/kpn-iptv"
+(cd "$cache" && sha256sum -c SHA256SUMS)
+test -s "$router/lease"
+not_logged 'systemctl disable'
+backup=$(sed -n 's/^Backup saved: //p' "$tmp/upgrade-output")
+test -f "$backup/install.sh"
+
+: > "$tmp/log"
+sh "$router/install.sh" --upgrade | grep -qF 'Already up to date'
+not_logged 'systemctl stop'
+sh "$router/install.sh" --rollback "$backup"
+grep -qF '# previous version fixture' "$router/bin/kpn-iptv"
+cmp "$tmp/previous-checksums" "$cache/SHA256SUMS"
+test -s "$router/lease"
+printf '%s\n' 'KPN IPTV upgrade and rollback mock tests passed'
