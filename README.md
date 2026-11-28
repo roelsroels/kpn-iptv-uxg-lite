@@ -7,6 +7,8 @@ A standalone service for KPN multicast IPTV on a UniFi UXG-Lite. It uses tools a
 - The proxy uses IPv4 IGMPv3 with quickleave enabled. The script does not change WAN VLAN 6, UniFi firewall policies, port profiles, or switch snooping settings.
 - No parallel proxies: leave UniFi’s native IPTV proxy off while using this service. The script refuses to replace a pre-existing `iptv` interface. It marks the one it creates and removes only that interface and its own tagged NAT rule on stop.
 
+See the [changelog](CHANGELOG.md) for the full release history.
+
 ## Trial installation
 
 Trial during a maintenance window with local access. Stop and disable any other service or boot hook that manages IPTV on the gateway. Leave UniFi’s built-in IPTV proxy off while this service is in use.
