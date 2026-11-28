@@ -5,6 +5,7 @@ Changes to KPN multicast IPTV for the UniFi UXG-Lite, from the initial commit on
 ## Unreleased
 
 - Added this changelog and linked it from the README. No gateway software changes.
+- Added a version-independent installation command that finds the latest stable GitHub release and uses that tag for all installation files.
 
 ## [v0.3.4] — 2026-11-28
 

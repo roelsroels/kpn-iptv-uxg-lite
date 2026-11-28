@@ -47,6 +47,11 @@ case "$tool:$*" in
         payload=${1##*/}
         if [ -z "$dest" ]; then
             [ "$payload" = install.sh ]
+            [ "${MOCK_EMPTY_INSTALLER:-0}" = 0 ] || exit 0
+            if [ "${MOCK_BOOTSTRAP:-0}" = 1 ]; then
+                printf '%s\n' 'printf "Tagged installer received %s arguments: %s\n" "$#" "$*"'
+                exit 0
+            fi
             printf '%s\n' '[ "$#" -eq 1 ] && [ "$1" = --upgrade ] && printf "%s\n" "Pinned upgrade dispatched"'
             exit 0
         fi
@@ -123,6 +128,21 @@ export PATH="$tmp/bin:$PATH"
 log_has() { grep -qF -- "$1" "$tmp/log"; }
 not_logged() { if log_has "$1"; then printf 'Unexpected: %s\n' "$1" >&2; exit 1; fi; }
 reject() { if "$@"; then printf 'Expected failure: %s\n' "$*" >&2; exit 1; fi; }
+
+# The fresh-install launcher resolves one stable tag and forwards options.
+launcher=$SOURCE_DIR/install-latest.sh
+: > "$tmp/log"
+MOCK_BOOTSTRAP=1 sh "$launcher" | grep -qxF 'Tagged installer received 0 arguments: '
+log_has '/v0.3.4/install.sh'
+MOCK_BOOTSTRAP=1 MOCK_RELEASE=v0.3.10 sh "$launcher" --upgrade |
+    grep -qxF 'Tagged installer received 1 arguments: --upgrade'
+log_has '/v0.3.10/install.sh'
+: > "$tmp/log"
+reject env MOCK_RELEASE=offline sh "$launcher"
+reject env MOCK_RELEASE=v0.4.0-rc.1 sh "$launcher"
+reject env MOCK_REDIRECT=https://example.invalid/releases/tag/v0.3.10 sh "$launcher"
+not_logged 'raw.githubusercontent.com'
+reject env MOCK_EMPTY_INSTALLER=1 sh "$launcher"
 
 # Non-interactive help is offline; an explicit tag bypasses update discovery.
 : > "$tmp/log"
