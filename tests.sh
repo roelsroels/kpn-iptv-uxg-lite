@@ -26,7 +26,11 @@ case "$tool:$*" in
             shift
         done
         case "${1:-}" in
-            https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.2/kpn-iptv|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.2/kpn-iptv.service|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.2/install.sh|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.2/kpn-iptv-recover.service) ;;
+            https://github.com/roelsroels/kpn-iptv-uxg-lite/releases/latest)
+                [ "${MOCK_RELEASE:-v0.3.3}" != offline ] || exit 28
+                printf '%s' "${MOCK_REDIRECT:-https://github.com/roelsroels/kpn-iptv-uxg-lite/releases/tag/${MOCK_RELEASE:-v0.3.3}}"
+                exit 0 ;;
+            https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.3/kpn-iptv|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.3/kpn-iptv.service|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.3/install.sh|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.3/kpn-iptv-recover.service|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.10/install.sh) ;;
             *) exit 1 ;;
         esac
         payload=${1##*/}
@@ -111,18 +115,45 @@ log_has() { grep -qF -- "$1" "$tmp/log"; }
 not_logged() { if log_has "$1"; then printf 'Unexpected: %s\n' "$1" >&2; exit 1; fi; }
 reject() { if "$@"; then printf 'Expected failure: %s\n' "$*" >&2; exit 1; fi; }
 
-# The installed entry point has help and never downloads an unpinned version.
+# Non-interactive help is offline; an explicit tag bypasses update discovery.
 : > "$tmp/log"
 sh "$script" > "$tmp/cli-help"
-grep -qxF 'KPN IPTV v0.3.2 | https://github.com/roelsroels/kpn-iptv-uxg-lite' "$tmp/cli-help"
+grep -qxF 'KPN IPTV v0.3.3 | https://github.com/roelsroels/kpn-iptv-uxg-lite' "$tmp/cli-help"
 grep -qF 'kpn-iptv status' "$tmp/cli-help"
 test ! -s "$tmp/log"
-reject sh "$script" upgrade
 reject sh "$script" upgrade main
-reject sh "$script" upgrade '../v0.3.2'
+reject sh "$script" upgrade '../v0.3.3'
 not_logged 'curl '
-sh "$script" upgrade v0.3.2 | grep -qxF 'Pinned upgrade dispatched'
-log_has '/v0.3.2/install.sh'
+sh "$script" upgrade v0.3.3 | grep -qxF 'Pinned upgrade dispatched'
+log_has '/v0.3.3/install.sh'
+not_logged '/releases/latest'
+
+# Discovery skips equal and older tags, and fails closed on a bad redirect.
+: > "$tmp/log"
+sh "$script" upgrade | grep -qF 'No newer stable release'
+MOCK_RELEASE=v0.3.2 sh "$script" upgrade | grep -qF 'No newer stable release'
+reject env MOCK_RELEASE=offline sh "$script" upgrade
+reject env MOCK_RELEASE=v0.4.0-rc.1 sh "$script" upgrade
+reject env MOCK_REDIRECT=https://example.invalid/releases/tag/v0.3.10 sh "$script" upgrade
+MOCK_RELEASE=v0.3.10 sh "$script" check-updates | grep -qF 'Update available:'
+not_logged 'raw.githubusercontent.com'
+MOCK_RELEASE=v0.3.10 sh "$script" upgrade | grep -qxF 'Pinned upgrade dispatched'
+log_has '/v0.3.10/install.sh'
+
+# Exercise the passive cache without a terminal or touching /run.
+sed -e "s|^update_cache=.*|update_cache=$tmp/update-cache|" \
+    -e '/^case \${1:-help} in/,$d' "$script" > "$tmp/update-functions"
+(
+    . "$tmp/update-functions"
+    : > "$tmp/log"
+    [ "$(MOCK_RELEASE=v0.3.10 cached_release)" = v0.3.10 ]
+    [ "$(MOCK_RELEASE=v1.0.0 cached_release)" = v0.3.10 ]
+    [ "$(grep -cF '/releases/latest' "$tmp/log")" -eq 1 ]
+    printf '%s\n' '1 v0.3.10' > "$update_cache/latest"
+    reject env MOCK_RELEASE=offline sh -c '. "$1"; cached_release' -- "$tmp/update-functions"
+    reject env MOCK_RELEASE=v1.0.0 sh -c '. "$1"; cached_release' -- "$tmp/update-functions"
+    [ "$(grep -cF '/releases/latest' "$tmp/log")" -eq 2 ]
+)
 
 # Missing improxy is reported before any network or systemd commands run.
 sh_bin=$(command -v sh)
@@ -258,7 +289,7 @@ cp "$SOURCE_DIR/kpn-iptv.service" "$router/systemd/kpn-iptv.service"
 
 : > "$tmp/log"
 sh "$router/install.sh" --help > "$tmp/help-output"
-grep -qxF 'KPN IPTV v0.3.2 | https://github.com/roelsroels/kpn-iptv-uxg-lite' "$tmp/help-output"
+grep -qxF 'KPN IPTV v0.3.3 | https://github.com/roelsroels/kpn-iptv-uxg-lite' "$tmp/help-output"
 grep -qF 'AFTER A FIRMWARE UPGRADE' "$tmp/help-output"
 test ! -s "$tmp/log"
 sh "$router/install.sh" --status | grep -qF 'Current boot logs'

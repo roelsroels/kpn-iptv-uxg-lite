@@ -2,9 +2,10 @@
 # KPN routed IPTV for one UXG-Lite. See README.md before running.
 set -eu
 set -f
-version=v0.3.2
+version=v0.3.3
 repository=https://github.com/roelsroels/kpn-iptv-uxg-lite
 cached_installer=/persistent/kpn-iptv/install.sh
+update_cache=/run/kpn-iptv-updates
 wan=eth1
 iptv=iptv
 lan=br100
@@ -18,20 +19,98 @@ fail() { printf 'kpn-iptv: %s\n' "$*" >&2; exit 1; }
 
 title() { printf 'KPN IPTV %s | %s\n' "$version" "$repository"; }
 
+valid_version() {
+    case $1 in *[!v.0-9]*) return 1 ;; esac
+    printf '%s\n' "$1" | grep -Exq 'v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})'
+}
+
+newer_release() {
+    awk -v candidate="${1#v}" -v installed="${version#v}" 'BEGIN {
+        split(candidate, c, /[.]/); split(installed, i, /[.]/)
+        for (n=1;n<=3;n++) {
+            if (c[n]+0 > i[n]+0) exit 0
+            if (c[n]+0 < i[n]+0) exit 1
+        }
+        exit 1
+    }'
+}
+
+latest_release() {
+    # The public latest-release link points to a stable tag. Read, but do not
+    # follow, that redirect; accept only a versioned tag in this repository.
+    redirect=$(curl --proto '=https' -fsSI --connect-timeout 2 --max-time "${1:-8}" \
+        -o /dev/null -w '%{redirect_url}' "$repository/releases/latest") || return 1
+    case $redirect in
+        "$repository/releases/tag/"*) tag=${redirect#"$repository/releases/tag/"} ;;
+        *) return 1 ;;
+    esac
+    valid_version "$tag" || return 1
+    printf '%s\n' "$tag"
+}
+
+find_update() {
+    latest=$(latest_release) || fail 'could not verify the latest stable release on GitHub; retry or use an explicit version tag'
+}
+
+check_updates() {
+    find_update
+    if newer_release "$latest"; then
+        printf 'Update available: %s → %s. Run kpn-iptv upgrade to install it.\n' "$version" "$latest"
+    else
+        printf 'No newer stable release (installed: %s; GitHub: %s).\n' "$version" "$latest"
+    fi
+}
+
+cached_release() {
+    # Cache both success and failure for an hour, only under a root-owned
+    # directory. No persistent files are written by passive checks.
+    [ ! -L "$update_cache" ] || return 1
+    if [ ! -d "$update_cache" ]; then mkdir -m 0700 "$update_cache" 2>/dev/null || return 1; fi
+    [ "$(stat -c '%u:%a' "$update_cache" 2>/dev/null)" = 0:700 ] || return 1
+    now=$(date +%s) || return 1
+    receipt=$update_cache/latest
+    if [ -f "$receipt" ] && [ ! -L "$receipt" ] && read -r checked saved < "$receipt" && \
+        printf '%s\n' "$checked" | grep -Exq '[1-9][0-9]{0,11}' && \
+        [ "$checked" -le "$now" ] && [ "$((now - checked))" -lt 3600 ]; then
+        valid_version "$saved" || return 1
+        printf '%s\n' "$saved"
+        return
+    fi
+    saved=$(latest_release 3 2>/dev/null) || saved=-
+    tmp=$(mktemp "$update_cache/latest.XXXXXXXX") || return 1
+    if ! printf '%s %s\n' "$now" "$saved" > "$tmp" || ! mv -f "$tmp" "$receipt"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    [ "$saved" != - ] || return 1
+    printf '%s\n' "$saved"
+}
+
+update_notice() {
+    [ -t 1 ] && [ "$(id -u)" = 0 ] || return 0
+    if available=$(cached_release 2>/dev/null) && newer_release "$available"; then
+        printf '\nUpdate available: %s. Run kpn-iptv upgrade when live TV can pause.\n' "$available"
+    fi
+}
+
 help() {
     title
     printf '%s\n' \
         '  kpn-iptv check           Check required gateway software.' \
         '  kpn-iptv status          Show the service, IPTV lease, routes and logs.' \
-        '  kpn-iptv upgrade VERSION Upgrade to a pinned release; live TV will pause.' \
+        '  kpn-iptv check-updates    Check GitHub without installing anything.' \
+        '  kpn-iptv upgrade         Install the latest stable release if newer; live TV will pause.' \
+        '  kpn-iptv upgrade VERSION Install a specific release tag instead.' \
         '  kpn-iptv recover         Restore from the opted-in offline recovery cache.' \
         '  kpn-iptv help            Show these commands.' \
         '' \
         'Use systemctl to start or stop kpn-iptv.service.' \
         "If the PATH command is missing after a firmware upgrade: sh $cached_installer --recover"
+    update_notice
 }
 
 status() {
+    update_notice
     if [ -r "$cached_installer" ]; then exec sh "$cached_installer" --status; fi
     title
     systemctl show --no-pager -p ActiveState -p UnitFileState -p NRestarts kpn-iptv.service || :
@@ -42,11 +121,20 @@ status() {
 }
 
 upgrade_cli() {
-    usage='use kpn-iptv upgrade VERSION with a tag such as v0.3.2'
-    [ "$#" -eq 1 ] || fail "$usage"
-    case $1 in *[!v.0-9]*) fail "$usage" ;; esac
-    printf '%s\n' "$1" | grep -Exq 'v[0-9]+\.[0-9]+\.[0-9]+' || fail "$usage"
+    usage='use kpn-iptv upgrade or kpn-iptv upgrade VERSION (for example v0.3.3)'
+    [ "$#" -le 1 ] || fail "$usage"
     [ "$(id -u)" = 0 ] || fail 'run the upgrade from the gateway’s root shell'
+    if [ "$#" -eq 0 ]; then
+        find_update
+        if ! newer_release "$latest"; then
+            printf 'No newer stable release (installed: %s; GitHub: %s).\n' "$version" "$latest"
+            return
+        fi
+        printf 'Updating KPN IPTV from %s to %s. Live TV will pause during the restart.\n' "$version" "$latest"
+        set -- "$latest"
+    else
+        valid_version "$1" || fail "$usage"
+    fi
     installer=$(curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 10 --max-time 60 \
         "https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/$1/install.sh") || fail "could not download installer for $1"
     [ -n "$installer" ] || fail "empty installer for $1"
@@ -207,6 +295,7 @@ run() {
 case ${1:-help} in
     help|-h|--help) help ;;
     status) [ "$#" -eq 1 ] || fail 'status takes no arguments'; status ;;
+    check-updates) [ "$#" -eq 1 ] || fail 'check-updates takes no arguments'; check_updates ;;
     upgrade) shift; upgrade_cli "$@" ;;
     recover)
         [ "$#" -eq 1 ] || fail 'recover takes no arguments'

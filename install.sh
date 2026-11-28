@@ -2,7 +2,7 @@
 # Stage the versioned KPN IPTV files. Cutover is a separate manual step.
 set -eu
 
-version=v0.3.2
+version=v0.3.3
 repository=https://github.com/roelsroels/kpn-iptv-uxg-lite
 base_url=https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/$version
 script_path=/usr/local/sbin/kpn-iptv
@@ -35,7 +35,7 @@ guide() {
         '  --recover         Restore missing files from the opted-in cache and start IPTV.' \
         '  --help            Show this runbook.' \
         '  From the curl one-liner, pass options with: sh -c "$installer" -- --status' \
-        '  Once installed, kpn-iptv on PATH shows help and accepts status or upgrade VERSION.' \
+        '  Once installed, kpn-iptv upgrade finds the latest stable release. Use check-updates for a preview.' \
         '' \
         'FIRST CUTOVER (skip if kpn-iptv is already working):' \
         '  Stop and disable other IPTV proxies and their boot hooks, including UniFi IPTV.' \
