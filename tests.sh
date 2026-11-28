@@ -5,6 +5,8 @@ tmp=$(mktemp -d)
 trap 'rm -r "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 export RUNTIME_DIRECTORY=$tmp/run MOCK=$tmp
+export SOURCE_DIR=$(dirname "$script")
+installer=$SOURCE_DIR/install.sh
 mkdir "$RUNTIME_DIRECTORY" "$tmp/bin"
 
 cat > "$tmp/bin/mock" <<'MOCK_TOOL'
@@ -13,7 +15,28 @@ set -eu
 tool=${0##*/}
 printf '%s %s\n' "$tool" "$*" >> "$MOCK/log"
 case "$tool:$*" in
+    'id:-u') printf '%s\n' 0 ;;
+    'uname:-s') printf '%s\n' Linux ;;
+    'uname:-m') printf '%s\n' aarch64 ;;
+    curl:*)
+        while [ "$1" != -o ]; do shift; done
+        case "$3" in
+            https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.1.0/kpn-iptv|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.1.0/kpn-iptv.service) ;;
+            *) exit 1 ;;
+        esac
+        payload=${3##*/}
+        if [ "$payload" = kpn-iptv.service ] && [ -f "$MOCK/download-fails" ]; then exit 22; fi
+        cp "$SOURCE_DIR/$payload" "$2" ;;
+    'systemctl:list-units '*)
+        if [ -f "$MOCK/service-running" ]; then printf '%s\n' 'kpn-iptv.service loaded active running'; fi ;;
+    'systemctl:daemon-reload') : ;;
     'systemctl:is-active --quiet udm-iptv.service') test -f "$MOCK/old-active" ;;
+    'install:-m 0755 '*)
+        test "$4" = /usr/local/sbin/kpn-iptv
+        cmp -s "$3" "$SOURCE_DIR/kpn-iptv" ;;
+    'install:-m 0644 '*)
+        test "$4" = /etc/systemd/system/kpn-iptv.service
+        cmp -s "$3" "$SOURCE_DIR/kpn-iptv.service" ;;
     pgrep:*) exit 1 ;;
     'ip:-d -o link show dev iptv')
         test -f "$MOCK/link" || exit 1
@@ -43,7 +66,7 @@ case "$tool:$*" in
 esac
 MOCK_TOOL
 chmod u+x "$tmp/bin/mock"
-for tool in ip iptables systemctl pgrep udhcpc improxy busybox; do ln -s mock "$tmp/bin/$tool"; done
+for tool in ip iptables systemctl pgrep udhcpc improxy busybox curl id uname install; do ln -s mock "$tmp/bin/$tool"; done
 export PATH="$tmp/bin:$PATH"
 
 log_has() { grep -qF -- "$1" "$tmp/log"; }
@@ -72,6 +95,33 @@ for tool in awk grep sed cmp seq; do
 done
 PATH="$tmp/bin" "$sh_bin" "$script" check | grep -qF 'busybox udhcpc'
 mv "$tmp/bin/udhcpc.saved" "$tmp/bin/udhcpc"
+
+# The installer must not change anything if a download fails or the new
+# service is running. On success it only stages files and reloads definitions.
+touch "$tmp/download-fails"
+: > "$tmp/log"
+reject sh "$installer"
+not_logged 'install -m'
+not_logged 'systemctl daemon-reload'
+rm "$tmp/download-fails"
+mv "$tmp/bin/improxy" "$tmp/bin/improxy.saved"
+for tool in sh mktemp rm rmdir cp; do ln -s "$(command -v "$tool")" "$tmp/bin/$tool"; done
+: > "$tmp/log"
+reject env PATH="$tmp/bin" "$sh_bin" "$installer"
+not_logged 'install -m'
+not_logged 'systemctl daemon-reload'
+mv "$tmp/bin/improxy.saved" "$tmp/bin/improxy"
+touch "$tmp/service-running"
+reject sh "$installer"
+not_logged 'install -m'
+not_logged 'systemctl daemon-reload'
+rm "$tmp/service-running"
+sh "$installer"
+log_has 'install -m 0755'
+log_has 'install -m 0644'
+log_has 'systemctl daemon-reload'
+for action in start stop restart enable disable; do not_logged "systemctl $action"; done
+not_logged 'ip link add'
 
 # Original service and existing interface are protected by separate checks.
 touch "$tmp/old-active"
