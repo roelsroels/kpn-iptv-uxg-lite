@@ -14,10 +14,10 @@ The files have been tested against simulated router commands, not deployed on a 
 Run this one-liner **as root on the UXG-Lite**, not on your workstation. The URL pins the installer and both installed files to the same release:
 
 ```sh
-installer="$(curl -fsSL https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.2.0/install.sh)" && sh -c "$installer"
+installer="$(curl -fsSL https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.2.1/install.sh)" && sh -c "$installer"
 ```
 
-The installer checks for `eth1`, `br100`, `improxy`, and the DHCP client before installing anything. It stages the script and systemd unit, then prints the full CLI runbook. It leaves both services' running and boot states unchanged and refuses to overwrite modified files. To inspect before running, download [the pinned installer](https://github.com/roelsroels/kpn-iptv-uxg-lite/blob/v0.2.0/install.sh) first and run `sh install.sh` after review. Use `sh install.sh --help` for the runbook or `sh install.sh --status` for read-only diagnostics. If using the one-liner, pass options as `sh -c "$installer" -- --status` in the same shell.
+The installer checks for `eth1`, `br100`, `improxy`, and the DHCP client before installing anything. It stages the script and systemd unit, then prints the full CLI runbook. It leaves both services' running and boot states unchanged and refuses to overwrite modified files. To inspect before running, download [the pinned installer](https://github.com/roelsroels/kpn-iptv-uxg-lite/blob/v0.2.1/install.sh) first and run `sh install.sh` after review. Use `sh install.sh --help` for the runbook or `sh install.sh --status` for read-only diagnostics. If using the one-liner, pass options as `sh -c "$installer" -- --status` in the same shell.
 
 <details>
 <summary>Manual copy, without the installer</summary>
@@ -54,21 +54,25 @@ If the trial passes, run `systemctl enable kpn-iptv.service`. Check service star
 Once live multicast has been tested and `kpn-iptv.service` is running and enabled, opt in from the gateway's root shell:
 
 ```sh
-installer="$(curl -fsSL https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.2.0/install.sh)" && sh -c "$installer" -- --enable-recovery
+installer="$(curl -fsSL https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.2.1/install.sh)" && sh -c "$installer" -- --enable-recovery
 ```
 
-This release keeps the same IPTV script and main unit as v0.1.0, so an unmodified, working v0.1.0 installation can opt in without a cutover. The installer checks that Fabian’s service is stopped and not enabled, the installed files match the release, and `/data` is on a separate filesystem suitable for persistent storage. It records checksums, saves the working files under `/data/kpn-iptv`, and enables a separate recovery boot unit. It does not restart live IPTV.
+This release keeps the same IPTV script and main unit as v0.1.0 and v0.2.0. The installer checks that Fabian’s service is stopped and not enabled, the installed IPTV files match the release, and `/persistent` is a dedicated, writable ext4 mount. It saves checksummed working files under `/persistent/kpn-iptv` and enables a separate recovery boot unit without restarting IPTV.
+
+On the UXG-Lite 6.0.19 image, `/persistent` is the separate partition UniFi also uses for package recovery. `/data` can just be a directory on the root overlay. If v0.2.0 declined recovery because of `/data`, use the v0.2.1 command above; the failed check made no changes. If you previously enabled a v0.2.0 recovery unit, disable it and back up its unit file before switching paths. The installer won't overwrite it.
+
+To verify the mount yourself: `findmnt --mountpoint /persistent -o TARGET,SOURCE,FSTYPE,OPTIONS`.
 
 ### Check or recover after upgrading
 
-If the boot unit and cache survive, it restores missing files from the pinned local copy and starts IPTV if it is not already running. It does not fetch new code, install packages, overwrite modified files, or replace `improxy`. Recovery has been simulated locally; whether `/data` and the boot unit survive an actual UXG-Lite firmware update still needs to be verified. Keep an off-gateway copy.
+If the boot unit and cache survive, it restores missing files from the pinned local copy and starts IPTV if it is not already running. It does not fetch new code, install packages, overwrite modified files, or replace `improxy`. Recovery is intended for ordinary firmware upgrades, not factory resets. A real firmware upgrade has not yet been tested; keep an off-gateway copy.
 
 ```sh
 journalctl -b -u kpn-iptv-recover.service -u kpn-iptv.service --no-pager -n 60
-sh /data/kpn-iptv/install.sh --status
+sh /persistent/kpn-iptv/install.sh --status
 ```
 
-- **Boot unit gone, cache intact:** run `sh /data/kpn-iptv/install.sh --recover` to restore the files and boot units offline.
+- **Boot unit gone, cache intact:** run `sh /persistent/kpn-iptv/install.sh --recover` to restore the files and boot units offline.
 - **Cache gone too:** rerun the pinned installer and repeat the trial checks and recovery opt-in.
 - **`improxy` missing:** the service and recovery stop with an error. Check the new firmware rather than installing a different proxy automatically.
 

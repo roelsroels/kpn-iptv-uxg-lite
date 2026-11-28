@@ -2,13 +2,13 @@
 # Stage the versioned KPN IPTV files. Cutover is a separate manual step.
 set -eu
 
-version=v0.2.0
+version=v0.2.1
 base_url=https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/$version
 script_path=/usr/local/sbin/kpn-iptv
 unit_path=/etc/systemd/system/kpn-iptv.service
 recovery_unit=/etc/systemd/system/kpn-iptv-recover.service
-data=/data
-cache=$data/kpn-iptv
+persistent=/persistent
+cache=$persistent/kpn-iptv
 
 fail() { printf 'kpn-iptv installer: %s\n' "$*" >&2; exit 1; }
 
@@ -40,7 +40,7 @@ guide() {
         'AFTER A FIRMWARE UPGRADE:' \
         '  If recovery was enabled and its boot unit survived, missing files are restored offline.' \
         '  Check: journalctl -b -u kpn-iptv-recover.service -u kpn-iptv.service --no-pager -n 60' \
-        '  If the boot unit was lost: sh /data/kpn-iptv/install.sh --recover' \
+        "  If the boot unit was lost: sh $cache/install.sh --recover" \
         '  If the cache was lost too, rerun the pinned curl installer and repeat the checks.' \
         '  If improxy is missing, stop and check the firmware; no substitute is installed.' \
         '' \
@@ -54,9 +54,9 @@ guide() {
 status() {
     printf '%s\n' "KPN IPTV $version | diagnostics (read-only)"
     printf 'improxy: %s\n' "$(command -v improxy || printf 'missing')"
-    if command -v findmnt >/dev/null && [ -d "$data" ]; then
-        printf '%s\n' '--- Filesystem backing /data ---'
-        findmnt --target "$data" -o TARGET,FSTYPE || :
+    if command -v findmnt >/dev/null; then
+        printf '%s\n' '--- Recovery partition ---'
+        findmnt --mountpoint "$persistent" -o TARGET,FSTYPE,OPTIONS || printf 'No mount at %s.\n' "$persistent"
     fi
     if [ -x "$script_path" ]; then "$script_path" check || :; else printf '%s\n' 'KPN IPTV script is not installed.'; fi
     systemctl show --no-pager -p Id -p LoadState -p ActiveState -p UnitFileState -p NRestarts \
@@ -132,13 +132,12 @@ check_legacy() {
 
 check_cache_path() {
     [ ! -L "$cache" ] || fail "refusing symbolic link $cache"
-    [ -d "$data" ] || fail "no $data directory; firmware recovery cannot be enabled"
-    backing=$(findmnt -n --target "$data" -o TARGET,FSTYPE) || fail 'cannot identify the filesystem behind /data'
-    case $backing in
-        '/ '*) fail '/data is on the root filesystem; persistence is not established' ;;
-        *' ext4'|*' xfs'|*' btrfs'|*' f2fs'|*' ubifs'|*' ext3'|*' ext2') ;;
-        *) fail "cannot establish persistence for /data ($backing)" ;;
-    esac
+    command -v findmnt >/dev/null || fail 'findmnt is required to verify the recovery partition'
+    # UXG-Lite 6.0.19 mounts its ext4 persistent partition here. A plain
+    # directory on the root overlay must not pass as the persistent mount.
+    backing=$(findmnt -nr --mountpoint "$persistent" -o FSTYPE,OPTIONS) || fail "no dedicated filesystem mounted at $persistent; offline recovery was not enabled"
+    [ "${backing%% *}" = ext4 ] || fail "expected an ext4 recovery partition at $persistent; found $backing"
+    case ,${backing#* }, in *,rw,*) ;; *) fail "$persistent is not mounted read-write" ;; esac
     if [ -e "$cache" ]; then
         [ -d "$cache" ] && [ "$(stat -c '%u:%a' "$cache")" = 0:700 ] || fail "$cache must be a root-owned directory with mode 0700"
     fi

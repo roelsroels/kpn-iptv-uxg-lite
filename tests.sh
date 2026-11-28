@@ -22,7 +22,7 @@ case "$tool:$*" in
     curl:*)
         while [ "$1" != -o ]; do shift; done
         case "$3" in
-            https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.2.0/kpn-iptv|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.2.0/kpn-iptv.service|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.2.0/install.sh|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.2.0/kpn-iptv-recover.service) ;;
+            https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.2.1/kpn-iptv|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.2.1/kpn-iptv.service|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.2.1/install.sh|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.2.1/kpn-iptv-recover.service) ;;
             *) exit 1 ;;
         esac
         payload=${3##*/}
@@ -44,7 +44,12 @@ case "$tool:$*" in
     'systemctl:show '*) : ;;
     'systemctl:daemon-reload') : ;;
     'systemctl:is-active --quiet udm-iptv.service') test -f "$MOCK/old-active" ;;
-    findmnt:*) if [ -f "$MOCK/volatile-data" ]; then printf '%s\n' '/ overlay'; else printf '%s\n' '/test-persistent ext4'; fi ;;
+    'findmnt:-nr --mountpoint '*)
+        test "$3" = "$MOCK/router/persistent"
+        test "$4" = -o && test "$5" = FSTYPE,OPTIONS
+        test ! -f "$MOCK/missing-mount" || exit 1
+        if [ -f "$MOCK/readonly-mount" ]; then printf '%s\n' 'ext4 ro,noatime'; else printf '%s\n' 'ext4 rw,noatime'; fi ;;
+    'findmnt:--mountpoint '*) printf '%s\n' '/persistent ext4 rw,noatime' ;;
     stat:*) test -d "$3" && printf '%s\n' '0:700' ;;
     journalctl:*) : ;;
     install:*)
@@ -209,11 +214,14 @@ printf '%s\n' 'KPN IPTV mock tests passed'
 
 # Run the recovery path against a temporary, simulated router filesystem.
 router=$tmp/router
-mkdir -p "$router/bin" "$router/systemd" "$router/data"
+mkdir -p "$router/bin" "$router/systemd" "$router/persistent"
 sed -e "s|^script_path=.*|script_path=$router/bin/kpn-iptv|" \
     -e "s|^unit_path=.*|unit_path=$router/systemd/kpn-iptv.service|" \
     -e "s|^recovery_unit=.*|recovery_unit=$router/systemd/kpn-iptv-recover.service|" \
-    -e "s|^data=.*|data=$router/data|" "$installer" > "$router/install.sh"
+    -e "s|^persistent=.*|persistent=$router/persistent|" "$installer" > "$router/install.sh"
+cache=$router/persistent/kpn-iptv
+grep -qx 'RequiresMountsFor=/persistent/kpn-iptv' "$SOURCE_DIR/kpn-iptv-recover.service"
+grep -qx 'ExecStart=/bin/sh /persistent/kpn-iptv/install.sh --recover' "$SOURCE_DIR/kpn-iptv-recover.service"
 cp "$script" "$router/bin/kpn-iptv"
 chmod u+x "$router/bin/kpn-iptv"
 cp "$SOURCE_DIR/kpn-iptv.service" "$router/systemd/kpn-iptv.service"
@@ -228,15 +236,19 @@ not_logged 'systemctl enable'
 
 touch "$tmp/service-running" "$tmp/service-enabled" "$tmp/old-enabled"
 reject sh "$router/install.sh" --enable-recovery
-test ! -e "$router/data/kpn-iptv"
+test ! -e "$cache"
 rm "$tmp/old-enabled"
-touch "$tmp/volatile-data"
+touch "$tmp/missing-mount"
 reject sh "$router/install.sh" --enable-recovery
-test ! -e "$router/data/kpn-iptv"
-rm "$tmp/volatile-data"
+test ! -e "$cache"
+rm "$tmp/missing-mount"
+touch "$tmp/readonly-mount"
+reject sh "$router/install.sh" --enable-recovery
+test ! -e "$cache"
+rm "$tmp/readonly-mount"
 : > "$tmp/log"
 sh "$router/install.sh" --enable-recovery
-test -s "$router/data/kpn-iptv/SHA256SUMS"
+test -s "$cache/SHA256SUMS"
 test -s "$router/systemd/kpn-iptv-recover.service"
 log_has 'systemctl enable kpn-iptv-recover.service'
 not_logged 'systemctl start'
@@ -276,7 +288,7 @@ mv "$tmp/bin/improxy" "$tmp/bin/improxy.saved"
 if PATH="$tmp/bin" "$sh_bin" "$router/install.sh" --recover > "$tmp/restore-output" 2>&1; then exit 1; fi
 grep -qF 'improxy is missing or not executable' "$tmp/restore-output"
 mv "$tmp/bin/improxy.saved" "$tmp/bin/improxy"
-printf '%s\n' '# damaged' >> "$router/data/kpn-iptv/kpn-iptv"
+printf '%s\n' '# damaged' >> "$cache/kpn-iptv"
 reject sh "$router/install.sh" --recover
 not_logged 'install -m'
 not_logged 'systemctl --no-block start'
