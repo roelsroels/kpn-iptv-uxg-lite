@@ -38,10 +38,10 @@ case "$tool:$*" in
         done
         case "${1:-}" in
             https://github.com/roelsroels/kpn-iptv-uxg-lite/releases/latest)
-                [ "${MOCK_RELEASE:-v0.3.4}" != offline ] || exit 28
-                printf '%s' "${MOCK_REDIRECT:-https://github.com/roelsroels/kpn-iptv-uxg-lite/releases/tag/${MOCK_RELEASE:-v0.3.4}}"
+                [ "${MOCK_RELEASE:-v0.3.5}" != offline ] || exit 28
+                printf '%s' "${MOCK_REDIRECT:-https://github.com/roelsroels/kpn-iptv-uxg-lite/releases/tag/${MOCK_RELEASE:-v0.3.5}}"
                 exit 0 ;;
-            https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.4/*|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.10/install.sh) ;;
+            https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.5/*|https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/v0.3.10/install.sh) ;;
             *) exit 1 ;;
         esac
         payload=${1##*/}
@@ -133,7 +133,7 @@ reject() { if "$@"; then printf 'Expected failure: %s\n' "$*" >&2; exit 1; fi; }
 launcher=$SOURCE_DIR/install-latest.sh
 : > "$tmp/log"
 MOCK_BOOTSTRAP=1 sh "$launcher" | grep -qxF 'Tagged installer received 0 arguments: '
-log_has '/v0.3.4/install.sh'
+log_has '/v0.3.5/install.sh'
 MOCK_BOOTSTRAP=1 MOCK_RELEASE=v0.3.10 sh "$launcher" --upgrade |
     grep -qxF 'Tagged installer received 1 arguments: --upgrade'
 log_has '/v0.3.10/install.sh'
@@ -147,14 +147,14 @@ reject env MOCK_EMPTY_INSTALLER=1 sh "$launcher"
 # Non-interactive help is offline; an explicit tag bypasses update discovery.
 : > "$tmp/log"
 sh "$script" > "$tmp/cli-help"
-grep -qxF 'KPN IPTV v0.3.4 | https://github.com/roelsroels/kpn-iptv-uxg-lite' "$tmp/cli-help"
+grep -qxF 'KPN IPTV v0.3.5 | https://github.com/roelsroels/kpn-iptv-uxg-lite' "$tmp/cli-help"
 grep -qF 'kpn-iptv status' "$tmp/cli-help"
 test ! -s "$tmp/log"
 reject sh "$script" upgrade main
 reject sh "$script" upgrade '../v0.3.3'
 not_logged 'curl '
-sh "$script" upgrade v0.3.4 | grep -qxF 'Pinned upgrade dispatched'
-log_has '/v0.3.4/install.sh'
+sh "$script" upgrade v0.3.5 | grep -qxF 'Pinned upgrade dispatched'
+log_has '/v0.3.5/install.sh'
 not_logged '/releases/latest'
 
 # Discovery skips equal and older tags, and fails closed on a bad redirect.
@@ -324,7 +324,7 @@ cp "$SOURCE_DIR/kpn-iptv.service" "$router/systemd/kpn-iptv.service"
 
 : > "$tmp/log"
 sh "$router/install.sh" --help > "$tmp/help-output"
-grep -qxF 'KPN IPTV v0.3.4 | https://github.com/roelsroels/kpn-iptv-uxg-lite' "$tmp/help-output"
+grep -qxF 'KPN IPTV v0.3.5 | https://github.com/roelsroels/kpn-iptv-uxg-lite' "$tmp/help-output"
 grep -qF 'AFTER A FIRMWARE UPGRADE' "$tmp/help-output"
 test ! -s "$tmp/log"
 sh "$router/install.sh" --status | grep -qF 'Current boot logs'

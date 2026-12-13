@@ -4,7 +4,9 @@ Changes to KPN multicast IPTV for the UniFi UXG-Lite, from the initial commit on
 
 ## Unreleased
 
-- Added this changelog and linked it from the README. No gateway software changes.
+## [v0.3.5] — 2026-12-13
+
+- Added this changelog and linked it from the README. No changes to multicast IPTV behaviour.
 - Added a version-independent installation command that finds the latest stable GitHub release and uses that tag for all installation files.
 
 ## [v0.3.4] — 2026-11-28
@@ -54,6 +56,7 @@ Changes to KPN multicast IPTV for the UniFi UXG-Lite, from the initial commit on
 - [Initial submission][initial]: Added the KPN multicast IPTV service for WAN VLAN 4 to LAN bridge `br100`, using a standalone or BusyBox `udhcpc` client for KPN DHCP option 121 routes, IPv4 IGMPv3, and an IPTV-only NAT rule. It ignores DHCP default routes and DNS and removes only the interface and NAT rule it owns. Included manual setup instructions and mocked network tests.
 - [Firmware preflight][preflight]: Added `kpn-iptv check`, expanded prerequisite checks, and provided a clear startup error when the firmware’s `improxy` is missing or not executable.
 
+[v0.3.5]: https://github.com/roelsroels/kpn-iptv-uxg-lite/releases/tag/v0.3.5
 [v0.3.4]: https://github.com/roelsroels/kpn-iptv-uxg-lite/releases/tag/v0.3.4
 [v0.3.3]: https://github.com/roelsroels/kpn-iptv-uxg-lite/releases/tag/v0.3.3
 [v0.3.2]: https://github.com/roelsroels/kpn-iptv-uxg-lite/releases/tag/v0.3.2

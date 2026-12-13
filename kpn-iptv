@@ -2,7 +2,7 @@
 # KPN routed IPTV for one UXG-Lite. See README.md before running.
 set -eu
 set -f
-version=v0.3.4
+version=v0.3.5
 repository=https://github.com/roelsroels/kpn-iptv-uxg-lite
 cached_installer=/persistent/kpn-iptv/install.sh
 update_cache=/run/kpn-iptv-updates
@@ -167,7 +167,7 @@ status() {
 }
 
 upgrade_cli() {
-    usage='use kpn-iptv upgrade or kpn-iptv upgrade VERSION (for example v0.3.4)'
+    usage='use kpn-iptv upgrade or kpn-iptv upgrade VERSION (for example v0.3.5)'
     [ "$#" -le 1 ] || fail "$usage"
     [ "$(id -u)" = 0 ] || fail 'run the upgrade from the gateway’s root shell'
     if [ "$#" -eq 0 ]; then

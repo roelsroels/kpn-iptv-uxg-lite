@@ -2,7 +2,7 @@
 # Stage the versioned KPN IPTV files. Cutover is a separate manual step.
 set -eu
 
-version=v0.3.4
+version=v0.3.5
 repository=https://github.com/roelsroels/kpn-iptv-uxg-lite
 base_url=https://raw.githubusercontent.com/roelsroels/kpn-iptv-uxg-lite/$version
 script_path=/usr/local/sbin/kpn-iptv
